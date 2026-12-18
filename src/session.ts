@@ -208,6 +208,13 @@ export class Session {
       } catch (e: any) {
         throw new Error(`pre-write sync: ${e?.message ?? e}`);
       }
+      // Recheck the target after every refresh, including conflict retries.
+      for (const event of expected) {
+        if (event.e !== "Task6" || event.t !== 1) continue;
+        const task = this.state!.tasks.get(event.uuid);
+        if (!task || task.type !== 0 || task.inTrash || task.repeater || task.recurrenceIDs?.length)
+          throw new ToolError("Only ordinary tasks can be edited");
+      }
       const cur: Cursor = { ...this.meta!.cursor };
       try {
         await this.client!.commit(cur, expected);

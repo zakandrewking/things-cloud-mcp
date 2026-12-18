@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "deploy": "wrangler d1 migrations apply things-mcp --remote && wrangler deploy",
+    "deploy": "wrangler deploy",
     "check": "tsc --noEmit && esbuild test/*.test.ts --bundle --platform=node --format=esm --outdir=.test --log-level=warning && node --test .test/*.js",
     "dev": "wrangler dev"
   },

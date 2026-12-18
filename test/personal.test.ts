@@ -1,0 +1,35 @@
+//@ts-strict
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { handle } from "../src/personal";
+
+const env = { READ_TOKEN: "a".repeat(64), WRITE_TOKEN: "b".repeat(64) };
+const call = (name: string, args = {}) => ({ method: "tools/call", params: { name, arguments: args } });
+let calls = 0;
+async function rpc(token: string, msg: object, path = "/mcp") {
+  return handle(new Request("https://example.com" + path, {
+    method: "POST", headers: {Authorization: "Bearer " + token},
+    body: JSON.stringify({jsonrpc:"2.0", id:1, ...msg}),
+  }), env, async () => { calls++; return {data: "ok"}; });
+}
+test("only authorized clients can discover personal tools", async () => {
+  assert.equal((await rpc("bad", {})).status, 401);
+  assert.equal((await rpc(env.WRITE_TOKEN, {}, "/authorize")).status, 404);
+  for (const token of Object.values(env)) {
+    const {result} = await (await rpc(token, {method:"tools/list"})).json();
+    assert.equal(result.tools.length, token === env.READ_TOKEN ? 8 : 10);
+  }
+});
+test("direct calls enforce permissions and field restrictions before sync", async () => {
+  for (const msg of [call("things_delete_tag"), call("things_debug_raw"), call("things_diagnose"),
+      call("things_edit_item",{uuid:"x",status:"trashed"}), call("things_edit_item",{uuid:"x",recurrence:"none"}),
+      call("things_create_task",{title:"one", recurrence:"daily"}), call("constructor")]) {
+    assert.ok((await (await rpc(env.WRITE_TOKEN,msg)).json()).error);
+  }
+  assert.ok((await (await rpc(env.READ_TOKEN,call("things_create_task",{title:"x"}))).json()).error);
+  assert.equal(calls,0);
+  for (const msg of [call("things_create_task",{title:"one"}),call("things_edit_item",{uuid:"x",status:"completed"})]) {
+    assert.equal((await (await rpc(env.WRITE_TOKEN,msg)).json()).result.structuredContent.data,"ok");
+  }
+  assert.equal(calls,2);
+});
