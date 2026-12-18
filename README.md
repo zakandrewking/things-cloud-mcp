@@ -1,37 +1,31 @@
-# Things Cloud MCP
+# Personal Things Cloud MCP
 
-An MCP server that connects AI assistants to Things 3 via Things Cloud.
+Single-account Cloudflare Worker forked from [wbopan/things-cloud-mcp](https://github.com/wbopan/things-cloud-mcp). This branch uses the unofficial Things Cloud sync protocol.
+[Cultured Code warns that unsupported integrations can corrupt your data](https://culturedcode.com/things/support/articles/5510170/). Keep an independent [restorable Things backup](https://culturedcode.com/things/support/articles/2803595/) and test writes with a disposable account first. A successful SQLite integrity check alone does not prove a backup can be restored.
 
-**Public endpoint: https://thingscloudmcp.com**
+## Access
 
-Add this URL to your MCP client and start managing Things 3 tasks with AI. Multi-user: each user signs in with their own Things Cloud account.
+POST to your own Worker at `/mcp` using a bearer token. No browser OAuth, Basic login, public assets, diagnostic reports or D1. The only application data persisted by this deployment is the account cache in Durable Object SQLite, including task content, sync cursor and a credential digest. Your Things email and password are Cloudflare Worker secrets. Anyone able to deploy code to that Worker could access them. The authorized MCP client can read personal notes. Treat task text as untrusted.
 
-## Features
+- READ_TOKEN grants eight overview, search and detail tools.
+- WRITE_TOKEN also grants task creation and limited edits to ordinary tasks (title, schedule, deadline, completion and reopening). No deletion, recurrence changes, note replacement, project edits or bulk writes. Dates follow upstream UTC behavior.
+- Use different random tokens of at least 32 characters. Keep the write token away from unattended agents unless they need edits. Never retry an uncertain write automatically. Check the result in Things first.
 
-- Streamable HTTP transport with OAuth 2.1 (dynamic registration, client ID metadata documents, PKCE) and Basic authentication
-- 23 tools for reading and managing tasks, projects, headings, areas, tags and checklists
-- Real-time sync with Things 3 on Mac, iPhone and iPad
-- Output schemas and structured content for every tool
-- Fail-closed sync, uncertain-write reconciliation without automatic retry, and explicit confirmation for permanent deletion
+## Installation
 
-Clients such as Claude.ai and ChatGPT use the OAuth flow; CLI clients (Claude Code, Cursor, Windsurf) can also send a Basic `Authorization` header.
+Use a fresh personal Cloudflare account or check for an existing Worker with this name. From this branch run:
 
-## How it runs
-
-The server is a single Cloudflare Worker written in TypeScript. OAuth state lives in D1, and every Things account gets its own Durable Object that keeps the account's task graph in SQLite and serializes its reads and writes. Things passwords are stored encrypted (AES-GCM) and refresh tokens only as hashes.
-
-## Self-hosting
-
-```bash
-npm install
-npx wrangler d1 create things-mcp      # put the id into wrangler.jsonc
-npx wrangler secret put JWT_SECRET      # any long random string
-npx wrangler secret put CREDENTIALS_KEY # 32 random bytes, base64url
+```sh
+npm ci --ignore-scripts
+npm run check
+./node_modules/.bin/wrangler login
 npm run deploy
 ```
 
-Change or remove `routes` in `wrangler.jsonc` to use your own domain. For local development put the two secrets in `.dev.vars` and run `npm run dev`; `npm run check` runs the type check and tests.
+Set READ_TOKEN and WRITE_TOKEN with `./node_modules/.bin/wrangler secret put NAME` using your password manager. Run `bash connect.sh` to enter Things credentials interactively. Clients must support bearer authentication over Streamable HTTP. Test tools/list and then things_overview before any edits. A tools/list response verifies the MCP token only.
 
-This project writes through a reverse-engineered, unofficial Things Cloud protocol. Keep a restorable Things backup and use a disposable account when testing writes.
+The first sync fetches up to 20 pages per call. If the server reports "Initial sync in progress", repeat the overview read until it succeeds. Staged data lives in memory and can restart from zero if the account object is evicted. The server only exposes the graph after the full history validates. Subsequent calls use incremental sync. Do not repeat a write to advance the initial sync.
 
-Protocol knowledge comes from [things-cloud-sdk](https://github.com/arthursoares/things-cloud-sdk).
+To revoke edits run `./node_modules/.bin/wrangler secret delete WRITE_TOKEN`. Delete READ_TOKEN as well to stop all access. Removing secrets does not erase cached data. To decommission, remove the Worker and its Durable Object namespace in Cloudflare and verify deletion. Rotate the Things password if exposed.
+
+The deployment entry point is src/worker.ts. Only the Account class is reused from the upstream router. The legacy OAuth server, landing pages and D1 migrations are not deployed. Review any upstream merge before deploying, especially wrangler.jsonc and the deploy script.

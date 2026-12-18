@@ -181,7 +181,11 @@ export class ThingsClient {
     // Things Cloud answers bursts with 429 AbusePrevention. Reads are safe to
     // repeat, so they back off and retry a few times; a commit never retries.
     for (let attempt = 0; ; attempt++) {
-      const resp = await fetch(url.toString(), { method, headers, body: opts.body, signal: AbortSignal.timeout(30000) });
+      const request = new Request(url.toString(), {
+        method, headers, redirect: "manual", body: opts.body, signal: AbortSignal.timeout(30000),
+      });
+      const resp = await fetch(request);
+      if (resp.status >= 300 && resp.status < 400) throw new ThingsError("unexpected HTTP redirect");
       if (resp.status !== 429 || method !== "GET" || attempt >= 3) return resp;
       const after = Number(resp.headers.get("Retry-After"));
       const delay = Number.isFinite(after) && after > 0 ? Math.min(after, 10) * 1000 : 2000 * 2 ** attempt;

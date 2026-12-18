@@ -270,3 +270,30 @@ test("an account reset (new history) is rebuilt instead of failing forever", asy
     fake.stop();
   }
 });
+
+test("personal edits reject projects and complete ordinary tasks", async () => {
+  const { fake, session } = await setup();
+  try {
+    fake.maps.push({ P1: { t: 0, e: "Task6", p: task("Project", { tp: 1 }) } });
+    const edit = (uuid: string) => session.callTool("a@b.c","pw","things_edit_item",{uuid,status:"completed"});
+    assert.ok((await edit("P1")).error);
+    assert.equal(fake.commits.length,0);
+    assert.equal((await edit(TASK)).error, undefined);
+    assert.equal(fake.commits.length,1);
+  } finally { await fake.stop(); }
+});
+
+test("initial history batches stay private until verified and complete", async () => {
+  const { fake, store } = await setup();
+  const session = new Session(store, fake.url, 1);
+  try {
+    const first = await session.callTool("a@b.c","pw","things_create_task",{title:"blocked"});
+    assert.match(first.error ?? "", /initial sync in progress/);
+    assert.equal(store.loadMeta(),null);
+    assert.equal(fake.commits.length,0);
+    assert.ok((await session.callTool("a@b.c","wrong","things_overview",{})).error);
+    const done = await session.callTool("a@b.c","pw","things_show_task",{uuid:TASK});
+    assert.equal(done.data.title,"Write report");
+    assert.equal(store.loadMeta()?.cursor.loadedServerIndex,3);
+  } finally { fake.stop(); }
+});
