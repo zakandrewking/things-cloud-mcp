@@ -36,7 +36,10 @@ export class Session {
   private lastWriteAt = 0;
   private chain: Promise<unknown> = Promise.resolve();
 
-  constructor(private store: Store, private endpoint = API_ENDPOINT) {}
+  // Staging survives calls on a warm object only. Eviction restarts from zero.
+  private staging?: { cred: string; cursor: Cursor; items: RawItem[] };
+
+  constructor(private store: Store, private endpoint = API_ENDPOINT, private initialPages = 20) {}
 
   // Every operation runs alone: cursor and graph advance atomically.
   private serialize<T>(fn: () => Promise<T>): Promise<T> {
@@ -107,14 +110,19 @@ export class Session {
       this.store.save(this.meta, this.state, []);
       return;
     }
+    if (this.staging && this.staging.cursor.loadedServerIndex > cursor.latestServerIndex) this.staging = undefined;
     await this.fullRebuild(cursor.id, digest);
   }
 
   // Initial load only; never used as a fallback after an incremental error.
   private async fullRebuild(historyID: string, cred: string): Promise<void> {
-    const cur: Cursor = { id: historyID, latestServerIndex: 0, loadedServerIndex: 0, latestSchemaVersion: 0 };
-    const all: RawItem[] = [];
-    let start = 0;
+    const pending = this.staging;
+    this.staging = undefined;
+    const resume = !this.meta && pending?.cred === cred && pending.cursor.id === historyID ? pending : undefined;
+    const cur: Cursor = resume?.cursor ?? { id: historyID, latestServerIndex: 0, loadedServerIndex: 0, latestSchemaVersion: 0 };
+    const all: RawItem[] = resume?.items ?? [];
+    let start = cur.loadedServerIndex;
+    let pages = 0;
     for (;;) {
       const { items, hasMore } = await this.client!.items(cur, start).catch((e) => {
         throw new Error(`fetch items: ${e?.message ?? e}`);
@@ -122,6 +130,10 @@ export class Session {
       if (items.length === 0) break;
       all.push(...items);
       if (!hasMore) break;
+      if (!this.meta && ++pages >= this.initialPages) {
+        this.staging = {cred, cursor: cur, items: all};
+        throw new Error("initial sync in progress");
+      }
       start = cur.loadedServerIndex;
     }
     const state = new State();

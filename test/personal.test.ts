@@ -33,3 +33,19 @@ test("direct calls enforce permissions and field restrictions before sync", asyn
   }
   assert.equal(calls,2);
 });
+
+test("read errors disclose only a safe category", async () => {
+  for (const [error,expected] of [
+    ["login: unauthorized","Things Cloud rejected the login."],
+    ["login: get authoritative history PRIVATE: unauthorized","Things history lookup failed."],
+    ["login: fetch items: PRIVATE","Things history download failed."],
+    ["sync: PRIVATE","Things incremental sync failed."],
+    ["PRIVATE","Things read failed."],
+  ]) {
+    const req = new Request("https://example.com/mcp", {method:"POST",
+      headers:{Authorization:"Bearer "+env.READ_TOKEN},
+      body:JSON.stringify({jsonrpc:"2.0",id:1,...call("things_overview")})});
+    const result = await handle(req,env,async () => ({error}));
+    assert.equal((await result.json()).result.content[0].text,expected);
+  }
+});

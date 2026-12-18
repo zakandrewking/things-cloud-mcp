@@ -282,3 +282,18 @@ test("personal edits reject projects and complete ordinary tasks", async () => {
     assert.equal(fake.commits.length,1);
   } finally { await fake.stop(); }
 });
+
+test("initial history batches stay private until verified and complete", async () => {
+  const { fake, store } = await setup();
+  const session = new Session(store, fake.url, 1);
+  try {
+    const first = await session.callTool("a@b.c","pw","things_create_task",{title:"blocked"});
+    assert.match(first.error ?? "", /initial sync in progress/);
+    assert.equal(store.loadMeta(),null);
+    assert.equal(fake.commits.length,0);
+    assert.ok((await session.callTool("a@b.c","wrong","things_overview",{})).error);
+    const done = await session.callTool("a@b.c","pw","things_show_task",{uuid:TASK});
+    assert.equal(done.data.title,"Write report");
+    assert.equal(store.loadMeta()?.cursor.loadedServerIndex,3);
+  } finally { fake.stop(); }
+});
