@@ -297,3 +297,28 @@ test("initial history batches stay private until verified and complete", async (
     assert.equal(store.loadMeta()?.cursor.loadedServerIndex,3);
   } finally { fake.stop(); }
 });
+
+test("edits add and remove tags, keep the others, and reject an unknown tag before writing", async () => {
+  const { fake, session } = await setup();
+  try {
+    for (const id of ["T1", "T2", "T3"]) fake.maps.push({ [id]: { t: 0, e: "Tag4", p: { tt: id.toLowerCase(), ix: 0, pn: [] } } });
+    fake.maps.push({ [TASK]: { t: 1, e: "Task6", p: { tg: ["T1", "T2"] } } });
+    const edit = (args: object) => session.callTool("a@b.c", "pw", "things_edit_item", { uuid: TASK, ...args });
+    const sent = () => Object.values<any>(fake.commits.at(-1))[0].p.tg;
+
+    assert.equal((await edit({ add_tags: "T3" })).error, undefined);
+    assert.deepEqual(sent(), ["T1", "T2", "T3"]);
+    assert.equal((await edit({ remove_tags: "T1" })).error, undefined);
+    assert.deepEqual(sent(), ["T2", "T3"]);
+    assert.equal((await edit({ add_tags: "T1,T3", remove_tags: "T2" })).error, undefined);
+    assert.deepEqual(sent(), ["T3", "T1"]);
+    assert.equal(fake.commits.length, 3);
+
+    for (const args of [{ add_tags: "NOPE" }, { remove_tags: "T3,NOPE" }, { add_tags: "T2", remove_tags: "T2" }, { add_tags: "T2", tags: "T2" }, { add_tags: "" }]) {
+      assert.ok((await edit(args)).error, JSON.stringify(args));
+    }
+    assert.equal(fake.commits.length, 3);
+    const shown = await session.callTool("a@b.c", "pw", "things_show_task", { uuid: TASK });
+    assert.deepEqual(shown.data.tags.map((t: any) => t.uuid), ["T3", "T1"]);
+  } finally { await fake.stop(); }
+});

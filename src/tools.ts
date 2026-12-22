@@ -1023,7 +1023,7 @@ async function editItem(ctx: Ctx, g: Graph, a: Args) {
     );
   }
   g.validateOpts(collectOpts(a, ["project_uuid", "heading_uuid", "area_uuid", "tags"]));
-  const keys = ["title", "note", "schedule", "deadline", "area_uuid", "project_uuid", "heading_uuid", "tags", "reminder_date", "reminder_time", "recurrence", "status"];
+  const keys = ["title", "note", "schedule", "deadline", "area_uuid", "project_uuid", "heading_uuid", "tags", "add_tags", "remove_tags", "reminder_date", "reminder_time", "recurrence", "status"];
   if (!keys.some((k) => k in a)) throw new ToolError("at least one editable field must be provided");
 
   const u: any = { md: nowTs() };
@@ -1069,6 +1069,18 @@ async function editItem(ctx: Ctx, g: Graph, a: Args) {
   if (getString(a, "project_uuid")) move([], [getString(a, "project_uuid")], []);
   if (getString(a, "heading_uuid")) move([], [], [getString(a, "heading_uuid")]);
   if ("tags" in a) u.tg = splitUUIDs(getString(a, "tags"));
+  if ("add_tags" in a || "remove_tags" in a) {
+    if ("tags" in a) throw new ToolError("use tags (replaces all) or add_tags/remove_tags, not both");
+    const add = splitUUIDs(getString(a, "add_tags")), remove = splitUUIDs(getString(a, "remove_tags"));
+    if (!add.length && !remove.length) throw new ToolError("add_tags or remove_tags needs at least one tag UUID");
+    for (const id of [...add, ...remove]) g.validateTag(id);
+    const both = add.find((id) => remove.includes(id));
+    if (both) throw new ToolError(`tag is in both add_tags and remove_tags: ${both}`);
+    if (!target) throw new ToolError(`task not found: ${uuid}`);
+    // The item's other tags stay as they are, in their order.
+    const kept = (target.tagIDs ?? []).filter((id) => !remove.includes(id));
+    u.tg = [...kept, ...add.filter((id, i) => !kept.includes(id) && add.indexOf(id) === i)];
+  }
   const rmd = getString(a, "reminder_date");
   if (rmd) {
     if (rmd === "none") Object.assign(u, { rmd: null, ato: null });
@@ -1109,7 +1121,7 @@ async function editItem(ctx: Ctx, g: Graph, a: Args) {
       const next = nextOccurrenceAfter(rr, ref);
       if (next === null) throw new ToolError("could not compute next recurrence date");
       const newTpl = newUUID();
-      envs.push(task6(newTpl, 0, recurringTemplateForEdit(target, a, rr, next)));
+      envs.push(task6(newTpl, 0, recurringTemplateForEdit(u.tg ? { ...target, tagIDs: u.tg } : target, a, rr, next)));
       Object.assign(u, { rt: [newTpl], rr: null, icsd: null });
       trashOld();
     }
