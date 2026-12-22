@@ -845,9 +845,13 @@
       "idempotentHint": false,
       "openWorldHint": false
     },
-    "description": "Edit an existing task or project in Things 3. Only provided fields are updated; omitted fields remain unchanged. Can also change status to complete, cancel, trash, or restore items. Completing a recurring task completes only the current instance; the next instance appears automatically. Set recurrence=none to permanently stop a recurring task. Returns {status: \"updated\", uuid}.",
+    "description": "Edit an existing task or project in Things 3. Only provided fields are updated; omitted fields remain unchanged. To change tags, use add_tags and remove_tags to change some and keep the rest, or tags to replace them all. Can also change status to complete, cancel, trash, or restore items. Completing a recurring task completes only the current instance; the next instance appears automatically. Set recurrence=none to permanently stop a recurring task. Returns {status: \"updated\", uuid}.",
     "inputSchema": {
       "properties": {
+        "add_tags": {
+          "description": "Comma-separated tag UUIDs to add. The item's other tags stay as they are; a tag it already has is left alone. An unknown UUID is an error and nothing changes. Cannot be combined with tags. Use things_find_tags to find tag UUIDs.",
+          "type": "string"
+        },
         "area_uuid": {
           "description": "UUID of the area to assign to. Use things_find_areas to find area UUIDs.",
           "type": "string"
@@ -882,6 +886,10 @@
         },
         "reminder_time": {
           "description": "Reminder time in HH:MM 24-hour format (e.g. 09:00, 14:30). Must be used together with reminder_date.",
+          "type": "string"
+        },
+        "remove_tags": {
+          "description": "Comma-separated tag UUIDs to remove. The item's other tags stay as they are; a tag it does not have is ignored. An unknown UUID is an error and nothing changes. Cannot be combined with tags.",
           "type": "string"
         },
         "schedule": {

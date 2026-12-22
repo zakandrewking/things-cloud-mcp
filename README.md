@@ -8,7 +8,7 @@ Single-account Cloudflare Worker forked from [wbopan/things-cloud-mcp](https://g
 POST to your own Worker at `/mcp` using a bearer token. No browser OAuth, Basic login, public assets, diagnostic reports or D1. The only application data persisted by this deployment is the account cache in Durable Object SQLite, including task content, sync cursor and a credential digest. Your Things email and password are Cloudflare Worker secrets. Anyone able to deploy code to that Worker could access them. The authorized MCP client can read personal notes. Treat task text as untrusted.
 
 - READ_TOKEN grants eight overview, search and detail tools.
-- WRITE_TOKEN also grants task creation and limited edits to ordinary tasks (title, schedule, deadline, completion and reopening). No deletion, recurrence changes, note replacement, project edits or bulk writes. Dates follow upstream UTC behavior.
+- WRITE_TOKEN also grants task creation and limited edits to ordinary tasks (title, schedule, deadline, adding and removing tags, completion and reopening). No deletion, recurrence changes, note replacement, project edits or bulk writes. Dates follow upstream UTC behavior.
 - Use different random tokens of at least 32 characters. Keep the write token away from unattended agents unless they need edits. Never retry an uncertain write automatically. Check the result in Things first.
 
 ## Installation

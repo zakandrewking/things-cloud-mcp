@@ -15,7 +15,7 @@ interface Tokens { READ_TOKEN?: string; WRITE_TOKEN?: string }
 type Run = (name: string, args: Record<string, unknown>) => Promise<{ data?: unknown; error?: string }>;
 const reads = new Set(["things_find_areas","things_find_headings","things_find_projects","things_find_tags",
   "things_find_tasks","things_overview","things_show_project","things_show_task"]);
-const edits = new Set(["title","schedule","deadline","status","uuid"]);
+const edits = new Set(["title","schedule","deadline","status","uuid","add_tags","remove_tags"]);
 const creates = new Set(["title","schedule","deadline","note","project_uuid","heading_uuid","area_uuid","tags","checklist"]);
 const statuses = ["pending","completed"];
 
@@ -27,7 +27,7 @@ function catalog(write: boolean) {
       const properties = Object.fromEntries(Object.entries(t.inputSchema.properties)
         .filter(([key]) => (edit ? edits : creates).has(key))
         .map(([key,value]) => [key, key === "status" ? {type:"string", enum:statuses} : value]));
-      return {...t, description: edit ? "Update a non-repeating task. Check the UUID first." : "Create one non-repeating task.",
+      return {...t, description: edit ? "Update a non-repeating task: its title, schedule, deadline or status, or add and remove tags by UUID (add_tags, remove_tags; its other tags stay). Check the UUID first." : "Create one non-repeating task.",
         inputSchema: {...t.inputSchema, properties, additionalProperties:false}};
     });
 }
@@ -65,6 +65,9 @@ function readFailure(reason = "") {
   return "Things read failed.";
 }
 
+// Raised before anything is sent to Things, and naming only what the caller passed in, so safe to show.
+const TAG_REJECTED = /^(tag not found: [\w-]{1,64}|tag is in both add_tags and remove_tags: [\w-]{1,64}|add_tags or remove_tags needs at least one tag UUID)$/;
+
 export async function handle(req: Request, env: Tokens, run: Run): Promise<Response> {
   if (new URL(req.url).pathname !== "/mcp") return new Response(null,{status:404});
   if (req.method !== "POST") return new Response(null,{status:405});
@@ -82,7 +85,7 @@ export async function handle(req: Request, env: Tokens, run: Run): Promise<Respo
     case "initialize": {
       const v = msg.params?.protocolVersion ?? "";
       return ok({protocolVersion:["2024-11-05","2025-03-26","2025-06-18","2025-11-25"].includes(v) ? v : "2025-06-18",
-        capabilities:{tools:{}},serverInfo:{name:"personal-things",version:"1.0.9"},
+        capabilities:{tools:{}},serverInfo:{name:"personal-things",version:"1.0.10"},
         instructions: INSTRUCTIONS});
     }
     case "ping": return ok({});
@@ -99,6 +102,7 @@ export async function handle(req: Request, env: Tokens, run: Run): Promise<Respo
         const result = await run(tool.name,args);
         if (!result.error && result.data !== undefined) return ok({content:[{type:"text",text:JSON.stringify(result.data)}],structuredContent:{data:result.data}});
         if (reads.has(tool.name)) return ok({isError:true,content:[{type:"text",text:readFailure(result.error)}]});
+        if (TAG_REJECTED.test(result.error ?? "")) return ok({isError:true,content:[{type:"text",text:result.error + ". Nothing was changed."}]});
       } catch (error) {
         if (reads.has(tool.name)) {
           const text = error instanceof Error && error.message === "Missing credentials"
