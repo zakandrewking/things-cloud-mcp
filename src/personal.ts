@@ -1,5 +1,6 @@
 //@ts-strict
 import TOOLS from "./tools.json";
+import { resourceMetadataURL, type Scope } from "./oauth";
 
 const INSTRUCTIONS = [
   "Things 3 is Zak's personal task management system. Use it to plan his day, track personal commitments, review outstanding tasks, and capture follow-ups.",
@@ -12,6 +13,9 @@ const INSTRUCTIONS = [
 ].join("\n");
 
 interface Tokens { READ_TOKEN?: string; WRITE_TOKEN?: string }
+// The single-user OAuth server (oauth.ts): its own endpoints, and the scope of
+// an access token it issued.
+export interface OAuth { fetch(req: Request): Promise<Response>; verify(token: string): Promise<Scope | null> }
 type Run = (name: string, args: Record<string, unknown>) => Promise<{ data?: unknown; error?: string }>;
 const reads = new Set(["things_find_areas","things_find_headings","things_find_projects","things_find_tags",
   "things_find_tasks","things_overview","things_show_project","things_show_task"]);
@@ -77,12 +81,19 @@ function logReadFailure(reason = "") {
 // Raised before anything is sent to Things, and naming only what the caller passed in, so safe to show.
 const TAG_REJECTED = /^(tag not found: [\w-]{1,64}|tag is in both add_tags and remove_tags: [\w-]{1,64}|add_tags or remove_tags needs at least one tag UUID)$/;
 
-export async function handle(req: Request, env: Tokens, run: Run): Promise<Response> {
-  if (new URL(req.url).pathname !== "/mcp") return new Response(null,{status:404});
-  if (req.method !== "POST") return new Response(null,{status:405});
+export async function handle(req: Request, env: Tokens, run: Run, oauth?: OAuth): Promise<Response> {
+  const url = new URL(req.url);
+  if (url.pathname !== "/mcp") return oauth ? oauth.fetch(req) : new Response(null,{status:404});
+  // A static Worker token, as before, or an access token from the OAuth sign-in.
   const header = req.headers.get("Authorization") ?? "";
-  const write = env.WRITE_TOKEN !== env.READ_TOKEN && await matches(header,env.WRITE_TOKEN);
-  if (!write && !await matches(header,env.READ_TOKEN)) return new Response(null,{status:401,headers:{"WWW-Authenticate":"Bearer"}});
+  let write = env.WRITE_TOKEN !== env.READ_TOKEN && await matches(header,env.WRITE_TOKEN);
+  if (!write && !await matches(header,env.READ_TOKEN)) {
+    const scope = oauth && /^Bearer tcm_at_[A-Za-z0-9_-]{20,100}$/.test(header) ? await oauth.verify(header.slice(7)) : null;
+    if (!scope) return new Response(null,{status:401,headers:{"Cache-Control":"no-store",
+      "WWW-Authenticate": oauth ? `Bearer resource_metadata="${resourceMetadataURL(url.origin)}"` : "Bearer"}});
+    write = scope === "write";
+  }
+  if (req.method !== "POST") return new Response(null,{status:405});
   const msg = await req.json<{jsonrpc:string; method:string; id?:unknown; params?:{name?:string; arguments?:Record<string,unknown>;protocolVersion?:string}}>().catch(() => null);
   if (msg?.jsonrpc !== "2.0" || typeof msg.method !== "string") return new Response(null,{status:400});
   if (msg.id == null) return new Response(null,{status:202});

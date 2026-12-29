@@ -54,6 +54,10 @@ Writes:
 
 Never log credentials, bearer tokens, keys or Things response bodies.
 
+## Personal Worker sign-in
+
+`src/worker.ts` (the deployed entry) accepts the static READ_TOKEN / WRITE_TOKEN bearer and access tokens from `src/oauth.ts`, a single-user OAuth server whose state is the `OAuth` Durable Object's SQLite, never the account cache. Keep these: redirect URIs are https, exactly as registered, on `REDIRECT_HOSTS` only; PKCE S256 is required; codes, access and refresh tokens are stored as SHA-256 hashes; every grant carries a digest of the Worker token that made it and dies when that token changes; a reused refresh token ends its family; the pasted token is never stored, echoed or logged.
+
 ## Tools
 
 23 tools. A change to a tool updates `src/tools.json`, the handler in `src/tools.ts`, `public/docs.html` and `public/index.html` together. Every tool returns `structuredContent` as `{ "data": ... }` plus a JSON text copy; errors are `isError` results with a message.

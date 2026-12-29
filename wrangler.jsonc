@@ -6,6 +6,6 @@
   "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": false },
-  "durable_objects": { "bindings": [{ "name": "ACCOUNT", "class_name": "Account" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Account"] }]
+  "durable_objects": { "bindings": [{ "name": "ACCOUNT", "class_name": "Account" }, { "name": "OAUTH", "class_name": "OAuth" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Account"] }, { "tag": "v2", "new_sqlite_classes": ["OAuth"] }]
 }
