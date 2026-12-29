@@ -8,6 +8,7 @@ import { State } from "../src/things";
 class Fake {
   hid = "test-history";
   conflictNextCommit = false;
+  conflictMap: Record<string, any> | null = null; // what the other device commits on that conflict
   throttleNextRead = false;
   reset(hid: string, maps: Record<string, any>[]) {
     this.hid = hid;
@@ -45,7 +46,8 @@ class Fake {
       if (u.pathname === `/version/1/history/${this.hid}/commit` && req.method === "POST") {
         if (this.conflictNextCommit) {
           this.conflictNextCommit = false;
-          this.maps.push({ [TASK]: { t: 1, e: "Task6", p: { md: now } } }); // the other device's commit
+          this.maps.push(this.conflictMap ?? { [TASK]: { t: 1, e: "Task6", p: { md: now } } }); // the other device's commit
+          this.conflictMap = null;
           res.writeHead(409, { "Things-Response": "OutdatedAncestor" });
           return res.end("{}");
         }
@@ -220,6 +222,21 @@ test("Mail to Things queue records and legacy Task2/Tag2 kinds load", async () =
     assert.deepEqual(r.data.map((t: any) => t.title).sort(), ["Old task", "Write report"]);
     const tags = await session.callTool("a@b.c", "pw", "things_find_tags", {});
     assert.deepEqual(tags.data.map((t: any) => t.title), ["oldtag"]);
+    // Command4 is read only as the deletion of a queue entry: action 2, empty payload.
+    fake.maps.push({ Ku9LS7ustG9dhu6CkEiBH: { t: 2, e: "Command4", p: {} } });
+    await new Promise((r) => setTimeout(r, 2100));
+    const after = await session.callTool("a@b.c", "pw", "things_find_tasks", {});
+    assert.equal(after.error, undefined, after.error);
+    assert.deepEqual(after.data.map((t: any) => t.title).sort(), ["Old task", "Write report"]);
+    const s = new State();
+    s.update([{ uuid: TASK, e: "Task6", t: 0, p: task("Kept") }]);
+    const rejects = (item: any, pattern: RegExp) => assert.throws(() => s.update([item]), pattern);
+    rejects({ uuid: "X", e: "Command4", t: 0, p: {} }, /unsupported kind "Command4" \(action 0, payload fields: none\)/);
+    rejects({ uuid: "X", e: "Command4", t: 1, p: {} }, /unsupported kind "Command4"/);
+    rejects({ uuid: "X", e: "Command4", t: 2, p: { if: { nt: "secret body" } } }, /unsupported kind "Command4" \(action 2, payload fields: if\)$/);
+    rejects({ uuid: "X", e: "Command5", t: 2, p: {} }, /unsupported kind "Command5"/);
+    rejects({ uuid: TASK, e: "Command4", t: 2, p: {} }, /deletes an ID the task graph holds/);
+    assert.equal(s.tasks.get(TASK)!.title, "Kept");
     fake.maps.push({ X: { t: 0, e: "Command4", p: {} } });
     await new Promise((r) => setTimeout(r, 2100));
     assert.match((await session.callTool("a@b.c", "pw", "things_find_tasks", {})).error!, /unsupported kind "Command4"/);

@@ -403,14 +403,19 @@ export class State {
   update(items: RawItem[]): void {
     for (const it of items) {
       if (isIgnoredKind(it.e)) continue;
+      if (isQueueDeletion(it)) {
+        if (this.tasks.has(it.uuid) || this.areas.has(it.uuid) || this.tags.has(it.uuid) || this.checklist.has(it.uuid))
+          throw new ThingsError(`item ${it.uuid} (${it.e}) deletes an ID the task graph holds`);
+        continue;
+      }
       if (it.t !== 0 && it.t !== 1 && it.t !== 2) throw new ThingsError(`item ${it.uuid} (${it.e}) has unsupported action ${it.t}`);
       const kind = kindOf(it.e);
-      if (!kind) throw new ThingsError(`item ${it.uuid} has unsupported kind "${it.e}"`);
+      if (!kind) throw new ThingsError(`item ${it.uuid} has unsupported kind "${it.e}" (${shapeOf(it)})`);
       const err = validatePayload(kind, it.p);
       if (err) throw new ThingsError(`decode item ${it.uuid} (${it.e}): ${err}`);
     }
     for (const raw of items) {
-      if (isIgnoredKind(raw.e)) continue;
+      if (isIgnoredKind(raw.e) || isQueueDeletion(raw)) continue;
       const legacy = LEGACY_KINDS.has(raw.e);
       let uuid = raw.uuid;
       if (legacy && !validUUID(uuid)) uuid = encodeLegacyIdentifier(uuid);
@@ -448,12 +453,32 @@ export class State {
   }
 }
 
+// The shape of a record this build cannot read: its action and the names of its
+// top-level payload fields, never their values (a Command's payload holds the
+// body of a forwarded email).
+function shapeOf(it: RawItem): string {
+  const p = it.p && typeof it.p === "object" && !Array.isArray(it.p) ? it.p : {};
+  const keys = Object.keys(p).slice(0, 16).map((k) => (/^[A-Za-z0-9_]{1,12}$/.test(k) ? k : "?"));
+  return `action ${it.t}, payload fields: ${keys.join(",") || "none"}`;
+}
+
 // Records that carry no task-graph state: versioned account settings, and the
 // Mail to Things queue (Command holds a forwarded email until a Things app turns
 // it into an ordinary task; Command3 is the queue entry's deletion). Command is
-// matched by exact version so a future Command4 still fails closed.
+// matched by exact version; Command4 is accepted only as the deletion below.
 export function isIgnoredKind(kind: string): boolean {
   return isSettingsKind(kind) || kind === "Command" || kind === "Command3";
+}
+
+// Since late December 2026 Things records the deletion of a Mail to Things queue
+// entry as Command4 where it used to be Command3: action 2, an empty payload, a
+// Base58 ID. Only that exact form is skipped, and only when the ID is not one
+// the task graph holds. A Command4 that creates or changes something, or carries
+// any payload field, still fails closed, as does a Command5.
+export function isQueueDeletion(item: RawItem): boolean {
+  if (item.e !== "Command4" || item.t !== 2) return false;
+  const p = item.p;
+  return p === null || p === undefined || (typeof p === "object" && !Array.isArray(p) && Object.keys(p).length === 0);
 }
 
 export function isSettingsKind(kind: string): boolean {

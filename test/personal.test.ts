@@ -50,6 +50,25 @@ test("read errors disclose only a safe category", async () => {
   }
 });
 
+test("a failed read logs its sync reason, and only the category of a login failure", async () => {
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (line: string) => { logged.push(line); };
+  try {
+    for (const error of ["sync: apply incremental state: item X has unsupported kind \"Command4\" at https://host/history/KEY/items " + "x".repeat(300),
+        "login: get authoritative history PRIVATE: unauthorized"]) {
+      const req = new Request("https://example.com/mcp", {method:"POST",
+        headers:{Authorization:"Bearer "+env.READ_TOKEN},
+        body:JSON.stringify({jsonrpc:"2.0",id:1,...call("things_overview")})});
+      await handle(req,env,async () => ({error}));
+    }
+  } finally { console.error = original; }
+  assert.equal(logged.length, 2);
+  assert.ok(logged[0].startsWith("read failed: sync: apply incremental state: item X has unsupported kind \"Command4\" at [url] x"));
+  assert.ok(logged[0].length <= 213 && !logged[0].includes("KEY"));
+  assert.equal(logged[1], "read failed: Things history lookup failed.");
+});
+
 test("initialize gives both token scopes planning guidance and safety rules", async () => {
   for (const token of Object.values(env)) {
     const { result } = await (await rpc(token, { method: "initialize" })).json();

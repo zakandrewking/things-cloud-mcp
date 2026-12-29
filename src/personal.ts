@@ -65,6 +65,15 @@ function readFailure(reason = "") {
   return "Things read failed.";
 }
 
+// The Worker log gets the short reason a read failed, so a fail-closed sync can
+// be diagnosed. Sync reasons name an item ID, record kind, field name, index or
+// HTTP status; they never hold credentials or task content. Login reasons can
+// name the history key, so only their sanitized form is logged.
+function logReadFailure(reason = "") {
+  const text = reason.startsWith("sync:") ? reason.replace(/https?:\/\/\S+/g,"[url]").slice(0,200) : readFailure(reason);
+  console.error("read failed: " + text);
+}
+
 // Raised before anything is sent to Things, and naming only what the caller passed in, so safe to show.
 const TAG_REJECTED = /^(tag not found: [\w-]{1,64}|tag is in both add_tags and remove_tags: [\w-]{1,64}|add_tags or remove_tags needs at least one tag UUID)$/;
 
@@ -101,7 +110,10 @@ export async function handle(req: Request, env: Tokens, run: Run): Promise<Respo
       try {
         const result = await run(tool.name,args);
         if (!result.error && result.data !== undefined) return ok({content:[{type:"text",text:JSON.stringify(result.data)}],structuredContent:{data:result.data}});
-        if (reads.has(tool.name)) return ok({isError:true,content:[{type:"text",text:readFailure(result.error)}]});
+        if (reads.has(tool.name)) {
+          logReadFailure(result.error);
+          return ok({isError:true,content:[{type:"text",text:readFailure(result.error)}]});
+        }
         if (TAG_REJECTED.test(result.error ?? "")) return ok({isError:true,content:[{type:"text",text:result.error + ". Nothing was changed."}]});
       } catch (error) {
         if (reads.has(tool.name)) {
