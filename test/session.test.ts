@@ -339,3 +339,56 @@ test("edits add and remove tags, keep the others, and reject an unknown tag befo
     assert.deepEqual(shown.data.tags.map((t: any) => t.uuid), ["T3", "T1"]);
   } finally { await fake.stop(); }
 });
+
+// The tag list is worked out from the graph at commit time, not from the one the
+// handler first saw: another device's change in between must survive.
+test("a tag edit keeps tags another device saved meanwhile, before the write and on a 409", async () => {
+  const { fake, session } = await setup();
+  try {
+    for (const id of ["T1", "T2", "T3", "T4"]) fake.maps.push({ [id]: { t: 0, e: "Tag4", p: { tt: id.toLowerCase(), ix: 0, pn: [] } } });
+    fake.maps.push({ [TASK]: { t: 1, e: "Task6", p: { tg: ["T1"] } } });
+    const edit = (args: object) => session.callTool("a@b.c", "pw", "things_edit_item", { uuid: TASK, ...args });
+    const shown = async () => (await session.callTool("a@b.c", "pw", "things_show_task", { uuid: TASK })).data.tags.map((t: any) => t.uuid);
+    const sent = () => Object.values<any>(fake.commits.at(-1))[0].p.tg;
+    assert.deepEqual(await shown(), ["T1"]);
+
+    // Another device adds T2 after our last sync; the edit starts from the stale graph.
+    fake.maps.push({ [TASK]: { t: 1, e: "Task6", p: { tg: ["T1", "T2"] } } });
+    assert.equal((await edit({ add_tags: "T3" })).error, undefined);
+    assert.deepEqual(sent(), ["T1", "T2", "T3"]);
+
+    // Another device adds T4 between our pre-write sync and our commit: 409, then resend.
+    fake.conflictNextCommit = true;
+    fake.conflictMap = { [TASK]: { t: 1, e: "Task6", p: { tg: ["T1", "T2", "T3", "T4"] } } };
+    assert.equal((await edit({ remove_tags: "T1" })).error, undefined);
+    assert.deepEqual(sent(), ["T2", "T3", "T4"]);
+    assert.equal(fake.commits.length, 2);
+    assert.deepEqual(await shown(), ["T2", "T3", "T4"]);
+  } finally { await fake.stop(); }
+});
+
+test("a tag deleted on another device is rejected after the sync, and nothing is sent", async () => {
+  const { fake, session } = await setup();
+  try {
+    for (const id of ["T1", "T2", "T3"]) fake.maps.push({ [id]: { t: 0, e: "Tag4", p: { tt: id.toLowerCase(), ix: 0, pn: [] } } });
+    fake.maps.push({ [TASK]: { t: 1, e: "Task6", p: { tg: ["T1"] } } });
+    const edit = (args: object) => session.callTool("a@b.c", "pw", "things_edit_item", { uuid: TASK, ...args });
+    assert.equal((await session.callTool("a@b.c", "pw", "things_find_tags", {})).data.length, 3);
+
+    // Deleted after our last sync, before the pre-write sync.
+    fake.maps.push({ T3: { t: 2, e: "Tag4", p: {} } });
+    assert.equal((await edit({ add_tags: "T3" })).error, "tag not found: T3");
+    assert.equal(fake.commits.length, 0);
+
+    // Deleted between the pre-write sync and the commit (409).
+    fake.conflictNextCommit = true;
+    fake.conflictMap = { T2: { t: 2, e: "Tag4", p: {} } };
+    assert.equal((await edit({ add_tags: "T2" })).error, "tag not found: T2");
+    assert.equal(fake.commits.length, 0);
+
+    // The task itself trashed meanwhile: also a clean rejection.
+    fake.maps.push({ [TASK]: { t: 1, e: "Task6", p: { tr: true } } });
+    assert.ok((await edit({ remove_tags: "T1" })).error);
+    assert.equal(fake.commits.length, 0);
+  } finally { await fake.stop(); }
+});

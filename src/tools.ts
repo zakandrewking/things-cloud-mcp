@@ -15,7 +15,9 @@ export interface Envelope {
 
 export interface Ctx {
   state: State;
-  write(envs: Envelope[]): Promise<void>;
+  // A function is called with the graph as it is after the sync that precedes
+  // each commit attempt, and returns the envelopes to send for that attempt.
+  write(envs: Envelope[] | ((state: State) => Envelope[])): Promise<void>;
 }
 
 export type Args = Record<string, any>;
@@ -1013,130 +1015,139 @@ async function deleteTag(ctx: Ctx, g: Graph, a: Args) {
   return { status: "deleted", uuid };
 }
 
+// The envelopes are built from the graph they are given, not once up front:
+// Session.write syncs before every commit attempt (and again after a 409), and
+// rebuilds them from that fresh graph. So add_tags/remove_tags apply to the tags
+// the item has at commit time, keeping a tag another device just added, and a
+// tag or task deleted meanwhile is rejected before anything is sent.
 async function editItem(ctx: Ctx, g: Graph, a: Args) {
   const uuid = requireString(a, "uuid");
-  g.validateTask(uuid);
-  const target = g.s.tasks.get(uuid) ?? null;
-  if (target && isTemplate(target)) {
-    throw new ToolError(
-      `${uuid} is the projected next occurrence of a recurring to-do (materialized:false); it cannot be completed or edited until Things materializes the real occurrence on next app sync. To change the repeating rule, edit an existing occurrence with the recurrence parameter.`,
-    );
-  }
-  g.validateOpts(collectOpts(a, ["project_uuid", "heading_uuid", "area_uuid", "tags"]));
-  const keys = ["title", "note", "schedule", "deadline", "area_uuid", "project_uuid", "heading_uuid", "tags", "add_tags", "remove_tags", "reminder_date", "reminder_time", "recurrence", "status"];
-  if (!keys.some((k) => k in a)) throw new ToolError("at least one editable field must be provided");
+  const build = (g: Graph): Envelope[] => {
+    g.validateTask(uuid);
+    const target = g.s.tasks.get(uuid) ?? null;
+    if (target && isTemplate(target)) {
+      throw new ToolError(
+        `${uuid} is the projected next occurrence of a recurring to-do (materialized:false); it cannot be completed or edited until Things materializes the real occurrence on next app sync. To change the repeating rule, edit an existing occurrence with the recurrence parameter.`,
+      );
+    }
+    g.validateOpts(collectOpts(a, ["project_uuid", "heading_uuid", "area_uuid", "tags"]));
+    const keys = ["title", "note", "schedule", "deadline", "area_uuid", "project_uuid", "heading_uuid", "tags", "add_tags", "remove_tags", "reminder_date", "reminder_time", "recurrence", "status"];
+    if (!keys.some((k) => k in a)) throw new ToolError("at least one editable field must be provided");
 
-  const u: any = { md: nowTs() };
-  const envs: Envelope[] = [];
-  const setSchedule = (st: number, sr: number | null, tir: number | null) => Object.assign(u, { st, sr, tir });
-  if ("title" in a) {
-    const v = getString(a, "title").trim();
-    if (!v) throw new ToolError("title must not be empty");
-    u.tt = v;
-  }
-  if ("note" in a) {
-    const v = getString(a, "note");
-    u.nt = v === "" ? emptyNote() : textNote(v);
-  }
-  const sched = getString(a, "schedule");
-  if (sched) {
-    const today = todayMidnightUTC();
-    if (sched === "today") { setSchedule(1, today, today); u.sb = 0; }
-    else if (sched === "tonight") { setSchedule(1, today, today); u.sb = 1; }
-    else if (sched === "anytime") { setSchedule(1, null, null); u.sb = 0; }
-    else if (sched === "someday") { setSchedule(2, null, null); u.sb = 0; }
-    else if (sched === "inbox") { setSchedule(0, null, null); u.sb = 0; }
-    else {
-      const dt = parseDate(sched);
-      if (!dt) throw new ToolError(`invalid schedule: ${sched}`);
-      setSchedule(2, dt.sec, dt.sec);
+    const u: any = { md: nowTs() };
+    const envs: Envelope[] = [];
+    const setSchedule = (st: number, sr: number | null, tir: number | null) => Object.assign(u, { st, sr, tir });
+    if ("title" in a) {
+      const v = getString(a, "title").trim();
+      if (!v) throw new ToolError("title must not be empty");
+      u.tt = v;
     }
-  }
-  const deadline = getString(a, "deadline");
-  if (deadline) {
-    if (deadline === "none") u.dd = null;
-    else {
-      const dt = parseDate(deadline);
-      if (!dt) throw new ToolError(`invalid deadline: ${deadline}`);
-      u.dd = dt.sec;
+    if ("note" in a) {
+      const v = getString(a, "note");
+      u.nt = v === "" ? emptyNote() : textNote(v);
     }
-  }
-  const move = (ar: string[], pr: string[], agr: string[]) => {
-    Object.assign(u, { ar, pr, agr });
-    if (!sched) setSchedule(1, null, null);
-  };
-  if (getString(a, "area_uuid")) move([getString(a, "area_uuid")], [], []);
-  if (getString(a, "project_uuid")) move([], [getString(a, "project_uuid")], []);
-  if (getString(a, "heading_uuid")) move([], [], [getString(a, "heading_uuid")]);
-  if ("tags" in a) u.tg = splitUUIDs(getString(a, "tags"));
-  if ("add_tags" in a || "remove_tags" in a) {
-    if ("tags" in a) throw new ToolError("use tags (replaces all) or add_tags/remove_tags, not both");
-    const add = splitUUIDs(getString(a, "add_tags")), remove = splitUUIDs(getString(a, "remove_tags"));
-    if (!add.length && !remove.length) throw new ToolError("add_tags or remove_tags needs at least one tag UUID");
-    for (const id of [...add, ...remove]) g.validateTag(id);
-    const both = add.find((id) => remove.includes(id));
-    if (both) throw new ToolError(`tag is in both add_tags and remove_tags: ${both}`);
-    if (!target) throw new ToolError(`task not found: ${uuid}`);
-    // The item's other tags stay as they are, in their order.
-    const kept = (target.tagIDs ?? []).filter((id) => !remove.includes(id));
-    u.tg = [...kept, ...add.filter((id, i) => !kept.includes(id) && add.indexOf(id) === i)];
-  }
-  const rmd = getString(a, "reminder_date");
-  if (rmd) {
-    if (rmd === "none") Object.assign(u, { rmd: null, ato: null });
-    else {
-      const dt = parseDate(rmd);
-      const off = parseTime(getString(a, "reminder_time"));
-      if (!dt || off === null) throw new ToolError("valid reminder_date and reminder_time must be provided together");
-      Object.assign(u, { rmd: dt.sec, ato: off });
+    const sched = getString(a, "schedule");
+    if (sched) {
+      const today = todayMidnightUTC();
+      if (sched === "today") { setSchedule(1, today, today); u.sb = 0; }
+      else if (sched === "tonight") { setSchedule(1, today, today); u.sb = 1; }
+      else if (sched === "anytime") { setSchedule(1, null, null); u.sb = 0; }
+      else if (sched === "someday") { setSchedule(2, null, null); u.sb = 0; }
+      else if (sched === "inbox") { setSchedule(0, null, null); u.sb = 0; }
+      else {
+        const dt = parseDate(sched);
+        if (!dt) throw new ToolError(`invalid schedule: ${sched}`);
+        setSchedule(2, dt.sec, dt.sec);
+      }
     }
-  } else if ("reminder_time" in a) throw new ToolError("reminder_date and reminder_time must be provided together");
-
-  const rec = getString(a, "recurrence");
-  if (rec) {
-    if (!target) throw new ToolError(`task not found: ${uuid}`);
-    const hasOld = (target.recurrenceIDs?.length ?? 0) > 0;
-    const oldUUID = hasOld ? target.recurrenceIDs![0] : "";
-    if (hasOld) {
-      const old = g.s.tasks.get(oldUUID);
-      if (!old || !isTemplate(old)) throw new ToolError(`recurring template not found or invalid: ${oldUUID}`);
+    const deadline = getString(a, "deadline");
+    if (deadline) {
+      if (deadline === "none") u.dd = null;
+      else {
+        const dt = parseDate(deadline);
+        if (!dt) throw new ToolError(`invalid deadline: ${deadline}`);
+        u.dd = dt.sec;
+      }
     }
-    const trashOld = () => {
-      if (hasOld) envs.push(task6(oldUUID, 1, { md: nowTs(), tr: true }));
+    const move = (ar: string[], pr: string[], agr: string[]) => {
+      Object.assign(u, { ar, pr, agr });
+      if (!sched) setSchedule(1, null, null);
     };
-    if (rec === "none") {
-      if (!getBool(a, "confirm_destructive")) throw new ToolError("confirm_destructive=true is required to permanently stop recurrence");
-      Object.assign(u, { rt: [], rr: null, icsd: null });
-      trashOld();
-    } else {
-      let ref = nowLocal();
-      const schedArg = getString(a, "schedule");
-      if (schedArg) {
-        const dt = parseDate(schedArg);
-        if (dt) ref = dt.local;
-      } else if (target.todayIndexRefDate !== null) ref = ymd(target.todayIndexRefDate);
-      else if (target.scheduledDate !== null) ref = ymd(target.scheduledDate);
-      const rr = parseRecurrence(rec, ref);
-      if (!rr) throw new ToolError("invalid recurrence");
-      const next = nextOccurrenceAfter(rr, ref);
-      if (next === null) throw new ToolError("could not compute next recurrence date");
-      const newTpl = newUUID();
-      envs.push(task6(newTpl, 0, recurringTemplateForEdit(u.tg ? { ...target, tagIDs: u.tg } : target, a, rr, next)));
-      Object.assign(u, { rt: [newTpl], rr: null, icsd: null });
-      trashOld();
+    if (getString(a, "area_uuid")) move([getString(a, "area_uuid")], [], []);
+    if (getString(a, "project_uuid")) move([], [getString(a, "project_uuid")], []);
+    if (getString(a, "heading_uuid")) move([], [], [getString(a, "heading_uuid")]);
+    if ("tags" in a) u.tg = splitUUIDs(getString(a, "tags"));
+    if ("add_tags" in a || "remove_tags" in a) {
+      if ("tags" in a) throw new ToolError("use tags (replaces all) or add_tags/remove_tags, not both");
+      const add = splitUUIDs(getString(a, "add_tags")), remove = splitUUIDs(getString(a, "remove_tags"));
+      if (!add.length && !remove.length) throw new ToolError("add_tags or remove_tags needs at least one tag UUID");
+      for (const id of [...add, ...remove]) g.validateTag(id);
+      const both = add.find((id) => remove.includes(id));
+      if (both) throw new ToolError(`tag is in both add_tags and remove_tags: ${both}`);
+      if (!target) throw new ToolError(`task not found: ${uuid}`);
+      // The item's other tags stay as they are, in their order.
+      const kept = (target.tagIDs ?? []).filter((id) => !remove.includes(id));
+      u.tg = [...kept, ...add.filter((id, i) => !kept.includes(id) && add.indexOf(id) === i)];
     }
-  }
-  const status = getString(a, "status");
-  if (status) {
-    if (status === "completed") Object.assign(u, { ss: 3, sp: nowTs() });
-    else if (status === "canceled") Object.assign(u, { ss: 2, sp: nowTs() });
-    else if (status === "pending") Object.assign(u, { ss: 0, sp: null });
-    else if (status === "trashed") u.tr = true;
-    else if (status === "restored") u.tr = false;
-    else throw new ToolError(`invalid status: ${status}`);
-  }
-  envs.push(task6(uuid, 1, u));
-  await writeOr(ctx, "edit task", envs);
+    const rmd = getString(a, "reminder_date");
+    if (rmd) {
+      if (rmd === "none") Object.assign(u, { rmd: null, ato: null });
+      else {
+        const dt = parseDate(rmd);
+        const off = parseTime(getString(a, "reminder_time"));
+        if (!dt || off === null) throw new ToolError("valid reminder_date and reminder_time must be provided together");
+        Object.assign(u, { rmd: dt.sec, ato: off });
+      }
+    } else if ("reminder_time" in a) throw new ToolError("reminder_date and reminder_time must be provided together");
+
+    const rec = getString(a, "recurrence");
+    if (rec) {
+      if (!target) throw new ToolError(`task not found: ${uuid}`);
+      const hasOld = (target.recurrenceIDs?.length ?? 0) > 0;
+      const oldUUID = hasOld ? target.recurrenceIDs![0] : "";
+      if (hasOld) {
+        const old = g.s.tasks.get(oldUUID);
+        if (!old || !isTemplate(old)) throw new ToolError(`recurring template not found or invalid: ${oldUUID}`);
+      }
+      const trashOld = () => {
+        if (hasOld) envs.push(task6(oldUUID, 1, { md: nowTs(), tr: true }));
+      };
+      if (rec === "none") {
+        if (!getBool(a, "confirm_destructive")) throw new ToolError("confirm_destructive=true is required to permanently stop recurrence");
+        Object.assign(u, { rt: [], rr: null, icsd: null });
+        trashOld();
+      } else {
+        let ref = nowLocal();
+        const schedArg = getString(a, "schedule");
+        if (schedArg) {
+          const dt = parseDate(schedArg);
+          if (dt) ref = dt.local;
+        } else if (target.todayIndexRefDate !== null) ref = ymd(target.todayIndexRefDate);
+        else if (target.scheduledDate !== null) ref = ymd(target.scheduledDate);
+        const rr = parseRecurrence(rec, ref);
+        if (!rr) throw new ToolError("invalid recurrence");
+        const next = nextOccurrenceAfter(rr, ref);
+        if (next === null) throw new ToolError("could not compute next recurrence date");
+        const newTpl = newUUID();
+        envs.push(task6(newTpl, 0, recurringTemplateForEdit(u.tg ? { ...target, tagIDs: u.tg } : target, a, rr, next)));
+        Object.assign(u, { rt: [newTpl], rr: null, icsd: null });
+        trashOld();
+      }
+    }
+    const status = getString(a, "status");
+    if (status) {
+      if (status === "completed") Object.assign(u, { ss: 3, sp: nowTs() });
+      else if (status === "canceled") Object.assign(u, { ss: 2, sp: nowTs() });
+      else if (status === "pending") Object.assign(u, { ss: 0, sp: null });
+      else if (status === "trashed") u.tr = true;
+      else if (status === "restored") u.tr = false;
+      else throw new ToolError(`invalid status: ${status}`);
+    }
+    envs.push(task6(uuid, 1, u));
+    return envs;
+  };
+  build(g); // reject bad arguments before any request to Things
+  await writeOr(ctx, "edit task", (state) => build(new Graph(state)));
   return { status: "updated", uuid };
 }
 
@@ -1177,10 +1188,22 @@ async function deleteChecklistItem(ctx: Ctx, g: Graph, a: Args) {
   return { status: "deleted", uuid };
 }
 
-async function writeOr(ctx: Ctx, what: string, envs: Envelope[]) {
+async function writeOr(ctx: Ctx, what: string, envs: Envelope[] | ((state: State) => Envelope[])) {
+  // A builder that rejects the fresh graph raised its own ToolError before
+  // anything was sent: pass it on as it is.
+  let rejected: unknown;
+  const input = typeof envs !== "function" ? envs : (state: State) => {
+    try {
+      return envs(state);
+    } catch (e) {
+      if (e instanceof ToolError) rejected = e;
+      throw e;
+    }
+  };
   try {
-    await ctx.write(envs);
+    await ctx.write(input);
   } catch (e: any) {
+    if (rejected !== undefined && e === rejected) throw e;
     throw new ToolError(`${what}: ${e?.message ?? e}`);
   }
 }

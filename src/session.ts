@@ -205,21 +205,28 @@ export class Session {
     return delta;
   }
 
-  private async write(envs: Envelope[]): Promise<void> {
+  private async write(input: Envelope[] | ((state: State) => Envelope[])): Promise<void> {
     // The exact events Things Cloud will record, after a JSON round trip.
-    const expected: RawItem[] = envs.map((e) => ({ uuid: e.uuid, t: e.t, e: e.e, p: JSON.parse(JSON.stringify(e.p)) }));
-    for (const e of expected) if (!e.uuid) throw new Error("validate commit: item UUID is required");
-    try {
-      new State().update(expected);
-    } catch (e: any) {
-      throw new Error(`validate commit payload: ${e?.message ?? e}`);
-    }
+    const prepare = (envs: Envelope[]): RawItem[] => {
+      const expected: RawItem[] = envs.map((e) => ({ uuid: e.uuid, t: e.t, e: e.e, p: JSON.parse(JSON.stringify(e.p)) }));
+      for (const e of expected) if (!e.uuid) throw new Error("validate commit: item UUID is required");
+      try {
+        new State().update(expected);
+      } catch (e: any) {
+        throw new Error(`validate commit payload: ${e?.message ?? e}`);
+      }
+      return expected;
+    };
+    let expected = typeof input === "function" ? [] : prepare(input);
     for (let attempt = 0; ; attempt++) {
       try {
         await this.syncOrRecover();
       } catch (e: any) {
         throw new Error(`pre-write sync: ${e?.message ?? e}`);
       }
+      // A builder sees the graph as it is now, on the first attempt and after
+      // every conflict: what it derived from an older graph is never resent.
+      if (typeof input === "function") expected = prepare(input(this.state!));
       // Recheck the target after every refresh, including conflict retries.
       for (const event of expected) {
         if (event.e !== "Task6" || event.t !== 1) continue;
