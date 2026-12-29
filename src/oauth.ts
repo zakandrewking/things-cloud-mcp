@@ -18,10 +18,17 @@ export interface Sql {
 export interface Secrets { READ_TOKEN?: string; WRITE_TOKEN?: string }
 export type Scope = "read" | "write";
 
-// Where an authorization code may be sent. ChatGPT: https://chatgpt.com/connector_platform_oauth_redirect
-// or https://chatgpt.com/connector/oauth/{callback_id}. Claude: https://claude.ai/api/mcp/auth_callback,
+// Where an authorization code may be sent: these hosts, and on each only the
+// callback paths its vendor documents. ChatGPT: /connector_platform_oauth_redirect
+// or /connector/oauth/{callback_id}. Claude: /api/mcp/auth_callback on claude.ai,
 // which Anthropic says may move to claude.com.
 export const REDIRECT_HOSTS = ["chatgpt.com", "claude.ai", "claude.com"];
+const CLAUDE_CALLBACK = /^\/api\/mcp\/auth_callback$/;
+const REDIRECT_PATHS: Record<string, RegExp> = {
+  "chatgpt.com": /^\/(connector_platform_oauth_redirect|connector\/oauth\/[A-Za-z0-9._~-]+)$/,
+  "claude.ai": CLAUDE_CALLBACK,
+  "claude.com": CLAUDE_CALLBACK,
+};
 
 const CODE_TTL = 60;
 const ACCESS_TTL = 3600;
@@ -31,7 +38,11 @@ const UNUSED_CLIENT_TTL = 86400; // registered, never signed in
 const IDLE_CLIENT_TTL = 180 * 86400;
 const FAILURE_WINDOW = 15 * 60;
 const FAILURES_PER_ADDRESS = 5;
-const FAILURES_IN_ALL = 30;
+const YOUNG_CLIENT = 10 * 60; // a client this new is never evicted to make room
+const REGISTRATION_WINDOW = 10 * 60;
+const REGISTRATIONS_PER_ADDRESS = 10;
+const REGISTER_BODY = 8192;
+const FORM_BODY = 16384;
 const MIN_SECRET = 32;
 
 const enc = new TextEncoder();
@@ -65,13 +76,56 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 const oauthError = (status: number, error: string, error_description: string) => json(status, { error, error_description });
 
 export function validRedirect(uri: string): boolean {
+  // Only plain printable characters, and nothing a URL parser would quietly repair.
+  if (uri.length > 512 || !/^[\x21-\x7e]+$/.test(uri) || uri.includes("\\")) return false;
   let u: URL;
   try {
     u = new URL(uri);
   } catch {
     return false;
   }
-  return u.protocol === "https:" && REDIRECT_HOSTS.includes(u.hostname) && u.port === "" && u.username === "" && u.password === "" && u.hash === "" && uri.length <= 512;
+  return u.protocol === "https:" && u.port === "" && u.username === "" && u.password === "" && u.search === "" && u.hash === ""
+    && !uri.includes("?") && !uri.includes("#")
+    && Object.hasOwn(REDIRECT_PATHS, u.hostname) && REDIRECT_PATHS[u.hostname].test(u.pathname)
+    && u.href === uri; // already in the form the parser gives, so no dot segments or odd casing
+}
+
+// What failures and registrations are counted against: an IPv4 address, or the
+// /64 of an IPv6 one, since one network hands out a whole /64.
+export function addressKey(req: Request): string {
+  const ip = (req.headers.get("CF-Connecting-IP") ?? "").trim().toLowerCase();
+  if (!/^[0-9a-f:.]{2,45}$/.test(ip)) return "unknown";
+  if (!ip.includes(":")) return ip;
+  const [head, tail = ""] = ip.split("::");
+  const left = head ? head.split(":") : [];
+  const right = ip.includes("::") && tail ? tail.split(":") : [];
+  const groups = ip.includes("::") ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right] : left;
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":") + "::/64";
+}
+
+// The request body as text, or null when it is larger than the cap: refused on
+// its declared length before anything is read, and again on the bytes that arrive.
+async function readBody(req: Request, cap: number): Promise<string | null> {
+  const declared = req.headers.get("Content-Length");
+  if (declared !== null && !(Number(declared) <= cap)) return null;
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > cap) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { all.set(c, at); at += c.byteLength; }
+  return new TextDecoder().decode(all);
 }
 
 export const resourceMetadataURL = (origin: string) => origin + "/.well-known/oauth-protected-resource/mcp";
@@ -88,6 +142,7 @@ export class OAuthServer {
     sql.exec("CREATE TABLE IF NOT EXISTS codes (hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, challenge TEXT NOT NULL, scope TEXT NOT NULL, grant_digest TEXT NOT NULL, expires INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS tokens (hash TEXT PRIMARY KEY, kind TEXT NOT NULL, family TEXT NOT NULL, client_id TEXT NOT NULL, scope TEXT NOT NULL, grant_digest TEXT NOT NULL, expires INTEGER NOT NULL, spent INTEGER NOT NULL DEFAULT 0)");
     sql.exec("CREATE TABLE IF NOT EXISTS failures (address TEXT NOT NULL, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS registrations (address TEXT NOT NULL, at INTEGER NOT NULL)");
   }
 
   // The scope an issued access token carries, or null. A grant is good only
@@ -161,35 +216,43 @@ export class OAuthServer {
     this.sql.exec("DELETE FROM codes WHERE expires <= ?", t);
     this.sql.exec("DELETE FROM tokens WHERE expires <= ?", t);
     this.sql.exec("DELETE FROM failures WHERE at <= ?", t - 3600);
+    this.sql.exec("DELETE FROM registrations WHERE at <= ?", t - REGISTRATION_WINDOW);
     this.sql.exec("DELETE FROM clients WHERE (used IS NULL AND created <= ?) OR (used IS NOT NULL AND used <= ?)", t - UNUSED_CLIENT_TTL, t - IDLE_CLIENT_TTL);
     this.sql.exec("DELETE FROM tokens WHERE client_id NOT IN (SELECT id FROM clients)");
   }
 
   // Dynamic client registration (RFC 7591), public clients only. Anyone can
-  // call it, so a client is worth nothing until the owner signs in for it,
-  // and one that nobody signed in for is the first to go when the table is full.
+  // call it, so a client is worth nothing until the owner signs in for it.
+  // When the table is full, the oldest one nobody signed in for goes, but never
+  // one registered in the last ten minutes: a flood cannot push out the client
+  // the owner is in the middle of connecting. Each address gets a few per window.
   private async register(req: Request): Promise<Response> {
+    const text = await readBody(req, REGISTER_BODY);
+    if (text === null) return oauthError(413, "invalid_client_metadata", "registration is too large");
     let body: any;
     try {
-      const text = await req.text();
-      if (text.length > 8192) return oauthError(400, "invalid_client_metadata", "registration is too large");
       body = JSON.parse(text);
     } catch {
       return oauthError(400, "invalid_client_metadata", "invalid JSON body");
     }
     const uris = Array.isArray(body?.redirect_uris) ? body.redirect_uris : [];
     if (uris.length === 0 || uris.length > 5 || !uris.every((u: unknown) => typeof u === "string" && validRedirect(u)))
-      return oauthError(400, "invalid_redirect_uri", "redirect_uris must be one to five https URLs on " + REDIRECT_HOSTS.join(", "));
+      return oauthError(400, "invalid_redirect_uri", "redirect_uris must be one to five of the ChatGPT or Claude OAuth callback URLs");
     const name = (typeof body.client_name === "string" ? body.client_name : "").replace(/[^\x20-\x7e]/g, "").trim().slice(0, 80) || "Unnamed client";
+    const address = addressKey(req);
+    const id = random("tcm_client_");
     this.sweep();
+    const created = now();
+    const busy = () => oauthError(429, "temporarily_unavailable", "too many registrations; try again in a few minutes");
+    const recent = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM registrations WHERE address = ? AND at > ?", address, created - REGISTRATION_WINDOW)[0].n;
+    if (recent >= REGISTRATIONS_PER_ADDRESS) return busy();
     const count = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM clients")[0].n;
     if (count >= MAX_CLIENTS) {
-      const oldest = this.sql.exec<{ id: string }>("SELECT id FROM clients WHERE used IS NULL ORDER BY created, rowid LIMIT 1")[0];
-      if (!oldest) return oauthError(429, "temporarily_unavailable", "too many registered clients");
+      const oldest = this.sql.exec<{ id: string }>("SELECT id FROM clients WHERE used IS NULL AND created <= ? ORDER BY created, rowid LIMIT 1", created - YOUNG_CLIENT)[0];
+      if (!oldest) return busy();
       this.sql.exec("DELETE FROM clients WHERE id = ?", oldest.id);
     }
-    const id = random("tcm_client_");
-    const created = now();
+    this.sql.exec("INSERT INTO registrations (address, at) VALUES (?, ?)", address, created);
     this.sql.exec("INSERT INTO clients (id, name, redirect_uris, created, used) VALUES (?, ?, ?, ?, NULL)", id, name, JSON.stringify(uris), created);
     return json(201, {
       client_id: id, client_id_issued_at: created, client_name: name, redirect_uris: uris,
@@ -233,7 +296,7 @@ export class OAuthServer {
       client_id: r.client.id, redirect_uri: r.redirectURI, state: r.state, code_challenge: r.challenge,
       code_challenge_method: "S256", response_type: "code", scope: r.scope, resource: r.resource,
     }).map(([k, v]) => `<input type="hidden" name="${k}" value="${escapeHTML(v)}">`).join("");
-    const body = `<p><strong>${escapeHTML(r.client.name)}</strong> is asking to use your Things tasks. After you sign in, you are sent back to <strong>${escapeHTML(new URL(r.redirectURI).hostname)}</strong>.</p>
+    const body = `<p><strong>${escapeHTML(r.client.name)}</strong> is asking to use your Things tasks. After you sign in, you are sent back to <strong>${escapeHTML(r.redirectURI.replace(/^https:\/\//, ""))}</strong>.</p>
 <p>The name is what the client calls itself; check that you started this from the app you expect.</p>
 ${problem ? `<p class="problem" role="alert">${escapeHTML(problem)}</p>` : ""}
 <form method="post" action="/authorize" autocomplete="off">${hidden}
@@ -267,12 +330,12 @@ ${problem ? `<p class="problem" role="alert">${escapeHTML(problem)}</p>` : ""}
   // The sign-in itself. The pasted value is compared and dropped: it is never
   // stored, echoed or logged.
   private async signIn(req: Request, origin: string): Promise<Response> {
-    const text = await req.text();
-    if (text.length > 16384) return this.page(origin, 400, "Request too large", "");
+    const text = await readBody(req, FORM_BODY);
+    if (text === null) return this.page(origin, 413, "Request too large", "");
     const p = new URLSearchParams(text);
     const r = this.parse(p, origin);
     if (r instanceof Response) return r;
-    const address = (req.headers.get("CF-Connecting-IP") ?? "unknown").slice(0, 64);
+    const address = addressKey(req);
     const given = p.get("token") ?? "";
     const { READ_TOKEN: read, WRITE_TOKEN: write } = this.secrets;
     const isWrite = write !== read && (await sameSecret(given, write));
@@ -287,9 +350,10 @@ ${problem ? `<p class="problem" role="alert">${escapeHTML(problem)}</p>` : ""}
     const t = now();
     const since = t - FAILURE_WINDOW;
     const mine = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM failures WHERE address = ? AND at > ?", address, since)[0].n;
-    const all = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM failures WHERE at > ?", since)[0].n;
-    if (mine >= FAILURES_PER_ADDRESS || all >= FAILURES_IN_ALL)
-      return this.form(origin, r, 429, "Too many failed attempts. Sign-in is locked for 15 minutes.");
+    // Per address only. The tokens are at least 32 random characters, so there
+    // is nothing to guess; a lock that others could trip would only shut the owner out.
+    if (mine >= FAILURES_PER_ADDRESS)
+      return this.form(origin, r, 429, "Too many failed attempts from this network. Sign-in is locked for 15 minutes.");
     if (!scope) {
       this.sql.exec("INSERT INTO failures (address, at) VALUES (?, ?)", address, t);
       return this.form(origin, r, 401, "That is not one of this Worker's tokens.");
@@ -302,8 +366,8 @@ ${problem ? `<p class="problem" role="alert">${escapeHTML(problem)}</p>` : ""}
   }
 
   private async token(req: Request, origin: string): Promise<Response> {
-    const text = await req.text();
-    if (text.length > 16384) return oauthError(400, "invalid_request", "request is too large");
+    const text = await readBody(req, FORM_BODY);
+    if (text === null) return oauthError(413, "invalid_request", "request is too large");
     const p = new URLSearchParams(text);
     const resource = p.get("resource") ?? "";
     if (resource && resource !== origin + "/mcp" && resource !== origin && resource !== origin + "/") return oauthError(400, "invalid_target", "unknown resource");

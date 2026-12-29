@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { handle } from "../src/personal";
-import { OAuthServer, validRedirect } from "../src/oauth";
+import { OAuthServer, validRedirect, addressKey } from "../src/oauth";
 
 const ORIGIN = "https://things.example";
 const CHATGPT = "https://chatgpt.com/connector_platform_oauth_redirect";
@@ -21,8 +21,8 @@ function setup() {
   const send = (path: string, init: RequestInit = {}) => handle(new Request(ORIGIN + path, init), env, async () => { calls++; return { data: "ok" }; }, oauth);
   const form = (path: string, fields: Record<string, string>, headers: Record<string, string> = {}) =>
     send(path, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams(fields).toString() });
-  const register = async (redirect_uris = [CHATGPT], client_name = "ChatGPT") =>
-    send("/register", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ redirect_uris, client_name }) });
+  const register = async (redirect_uris = [CHATGPT], client_name = "ChatGPT", address = "203.0.113.1") =>
+    send("/register", { method: "POST", headers: { "Content-Type": "application/json", "CF-Connecting-IP": address }, body: JSON.stringify({ redirect_uris, client_name }) });
   const params = (client_id: string, extra: Record<string, string> = {}) => ({
     client_id, redirect_uri: CHATGPT, response_type: "code", state: "st4te", code_challenge: CHALLENGE, code_challenge_method: "S256", resource: ORIGIN + "/mcp", ...extra,
   });
@@ -67,11 +67,18 @@ test("discovery: metadata, and a 401 that points at it", async () => {
   assert.equal((await send("/token")).status, 405);
 });
 
-test("registration takes only https redirects on the allowed hosts", async () => {
+test("registration takes only the documented callback URLs of the allowed hosts", async () => {
   const { register } = setup();
   for (const uri of ["https://chatgpt.com/connector/oauth/abc123", CHATGPT, "https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"]) assert.ok(validRedirect(uri), uri);
   for (const uri of ["http://chatgpt.com/cb", "https://evil.example/cb", "https://chatgpt.com.evil.example/cb", "https://chatgpt.com@evil.example/cb", "https://chatgpt.com:8443/cb",
-      "https://sub.chatgpt.com/cb", "https://claude.ai/cb#frag", "http://localhost:3000/callback", "javascript:alert(1)", ""]) {
+      "https://sub.chatgpt.com/cb", "https://claude.ai/cb#frag", "http://localhost:3000/callback", "javascript:alert(1)", "",
+      // a known host is not enough: the path must be the callback, with nothing added
+      "https://chatgpt.com/any/path?x=1", "https://chatgpt.com/", "https://chatgpt.com/connector/oauth/", "https://chatgpt.com/connector/oauth/a/b",
+      "https://chatgpt.com/connector_platform_oauth_redirect/", "https://chatgpt.com/connector_platform_oauth_redirect?x=1", "https://chatgpt.com/connector_platform_oauth_redirect?",
+      "https://chatgpt.com/connector_platform_oauth_redirect#", "https://chatgpt.com/x/../connector_platform_oauth_redirect", "https://chatgpt.com/api/mcp/auth_callback",
+      "https://claude.ai/connector_platform_oauth_redirect", "https://claude.ai/api/mcp/auth_callback/extra", "https://claude.ai/api/mcp/auth_callback?next=1",
+      "https://CHATGPT.com/connector_platform_oauth_redirect", "https://chatgpt.com\\@evil.example/connector_platform_oauth_redirect", "https:\\\\chatgpt.com\\connector_platform_oauth_redirect",
+      "https://chatgpt.com/connector_platform_oauth_redirect\n", "https://chatgpt.com/connector_\tplatform_oauth_redirect", " https://claude.ai/api/mcp/auth_callback"]) {
     assert.ok(!validRedirect(uri), uri);
     assert.equal((await register([uri])).status, 400, uri);
   }
@@ -90,7 +97,7 @@ test("sign in with PKCE, then use the access token: write token grants read and 
   const page = await t.send("/authorize?" + new URLSearchParams(t.params(client_id)));
   assert.equal(page.status, 200);
   const html = await page.text();
-  assert.ok(html.includes("<strong>ChatGPT</strong>") && html.includes("<strong>chatgpt.com</strong>"));
+  assert.ok(html.includes("<strong>ChatGPT</strong>") && html.includes("<strong>chatgpt.com/connector_platform_oauth_redirect</strong>"));
   assert.equal(page.headers.get("Cache-Control"), "no-store");
   assert.match(page.headers.get("Content-Security-Policy")!, /default-src 'none'.*frame-ancestors 'none'/);
   assert.ok(!/src=|href=|<script/i.test(html), "no scripts or outside assets");
@@ -139,7 +146,7 @@ test("the static bearer tokens still work, with or without OAuth", async () => {
   assert.equal((await t.mcp("nope", { method: "tools/list" })).status, 401);
 });
 
-test("a wrong token is refused, never echoed, and repeated failures lock sign-in", async () => {
+test("a wrong token is refused, never echoed, and repeated failures lock only that network", async () => {
   const t = setup();
   const { client_id } = await (await t.register()).json() as any;
   const from = { "CF-Connecting-IP": "203.0.113.9" };
@@ -154,10 +161,23 @@ test("a wrong token is refused, never echoed, and repeated failures lock sign-in
   const locked = await t.signIn(client_id, t.env.READ_TOKEN!, {}, from);
   assert.equal(locked.status, 429);
   assert.equal(locked.headers.get("Location"), null);
-  // Another address is not locked until the overall limit is reached.
+  // Nobody else can be locked out: wrong pastes from many other addresses change nothing for the owner.
+  for (let i = 0; i < 60; i++) await t.signIn(client_id, "x".repeat(40), {}, { "CF-Connecting-IP": "192.0.2." + i });
   assert.equal((await t.signIn(client_id, t.env.READ_TOKEN!, {}, { "CF-Connecting-IP": "198.51.100.7" })).status, 302);
-  for (let i = 0; i < 25; i++) await t.signIn(client_id, "x".repeat(40), {}, { "CF-Connecting-IP": "192.0.2." + i });
-  assert.equal((await t.signIn(client_id, t.env.READ_TOKEN!, {}, { "CF-Connecting-IP": "198.51.100.7" })).status, 429);
+  assert.equal((await t.signIn(client_id, t.env.WRITE_TOKEN!, {})).status, 302, "no address header");
+  // IPv6 is counted by /64: moving within the network does not reset the count.
+  for (let i = 0; i < 5; i++) assert.equal((await t.signIn(client_id, "y".repeat(40), {}, { "CF-Connecting-IP": "2001:db8:1:2::" + (i + 1) })).status, 401);
+  assert.equal((await t.signIn(client_id, t.env.READ_TOKEN!, {}, { "CF-Connecting-IP": "2001:db8:1:2:aaaa:bbbb:cccc:dddd" })).status, 429);
+  assert.equal((await t.signIn(client_id, t.env.READ_TOKEN!, {}, { "CF-Connecting-IP": "2001:db8:1:3::1" })).status, 302);
+  const key = (ip: string) => addressKey(new Request(ORIGIN, { headers: { "CF-Connecting-IP": ip } }));
+  assert.equal(key("2001:0DB8:0001:0002:ffff::1"), "2001:db8:1:2::/64");
+  assert.equal(key("2001:db8::1"), "2001:db8:0:0::/64");
+  assert.equal(key("::1"), "0:0:0:0::/64");
+  assert.equal(key("203.0.113.9"), "203.0.113.9");
+  assert.equal(key("not an address"), "unknown");
+  // The lock ends after 15 minutes.
+  t.db.exec("UPDATE failures SET at = at - 901");
+  assert.equal((await t.signIn(client_id, t.env.READ_TOKEN!, {}, from)).status, 302);
   // A short secret is never accepted, whatever is pasted.
   const weak = setup();
   weak.env.READ_TOKEN = "short";
@@ -253,16 +273,69 @@ test("changing or deleting the granting secret revokes what it issued", async ()
   assert.equal((await again.exchange(client_id, code)).status, 400);
 });
 
-test("registered clients are capped; ones nobody signed in for go first and expire in a day", async () => {
+test("registered clients are capped; old unused ones go first, young ones are never evicted", async () => {
   const t = setup();
   const kept = await t.connect(t.env.READ_TOKEN!);
-  const ids: string[] = [];
-  for (let i = 0; i < 60; i++) ids.push((await (await t.register()).json() as any).client_id);
-  const rows = t.db.prepare("SELECT id FROM clients").all().map((r: any) => r.id);
-  assert.equal(rows.length, 50);
-  assert.ok(rows.includes(kept.client_id) && rows.includes(ids.at(-1)) && !rows.includes(ids[0]));
+  const count = () => (t.db.prepare("SELECT COUNT(*) AS n FROM clients").get() as any).n;
+  const has = (id: string) => !!t.db.prepare("SELECT 1 FROM clients WHERE id = ?").get(id);
+  // The owner's client, just registered and not yet signed in for.
+  const mine = (await (await t.register()).json() as any).client_id;
+  // A flood from many addresses fills the table and is then refused; nothing young is pushed out.
+  const statuses: number[] = [];
+  for (let i = 0; i < 70; i++) statuses.push((await t.register([CHATGPT], "flood", "198.51.100." + i)).status);
+  assert.equal(count(), 50);
+  assert.deepEqual([...new Set(statuses.slice(0, 48))], [201]);
+  assert.deepEqual([...new Set(statuses.slice(48))], [429]);
+  assert.ok(has(mine) && has(kept.client_id));
+  assert.equal((await t.signIn(mine, t.env.READ_TOKEN!)).status, 302, "the owner can still finish connecting");
+  // Once unused clients are older than ten minutes, the oldest makes room.
+  t.db.exec("UPDATE clients SET created = created - 601 WHERE used IS NULL");
+  t.db.exec("DELETE FROM registrations");
+  const next = await t.register([CHATGPT], "later", "198.51.100.200");
+  assert.equal(next.status, 201);
+  assert.equal(count(), 50);
+  assert.ok(has(mine) && has(kept.client_id) && has((await next.json() as any).client_id));
+  // Unused for a day: gone.
   t.db.exec("UPDATE clients SET created = created - 86401");
-  await t.register();
-  assert.deepEqual(t.db.prepare("SELECT id FROM clients WHERE used IS NULL").all().length, 1);
+  await t.register([CHATGPT], "tomorrow", "198.51.100.201");
+  assert.equal((t.db.prepare("SELECT COUNT(*) AS n FROM clients WHERE used IS NULL").get() as any).n, 1);
   assert.equal((await t.mcp(kept.access_token, { method: "tools/list" })).status, 200);
+});
+
+test("registration is rate-limited per address", async () => {
+  const t = setup();
+  for (let i = 0; i < 10; i++) assert.equal((await t.register([CHATGPT], "c", "203.0.113.50")).status, 201);
+  const refused = await t.register([CHATGPT], "c", "203.0.113.50");
+  assert.equal(refused.status, 429);
+  assert.equal((await refused.json() as any).error, "temporarily_unavailable");
+  assert.equal((await t.register([CHATGPT], "c", "2001:db8:5:6::1")).status, 201);
+  for (let i = 0; i < 9; i++) await t.register([CHATGPT], "c", "2001:db8:5:6::" + (i + 2));
+  assert.equal((await t.register([CHATGPT], "c", "2001:db8:5:6:ffff::1")).status, 429, "same /64");
+  assert.equal((await t.register([CHATGPT], "c", "203.0.113.51")).status, 201);
+  t.db.exec("UPDATE registrations SET at = at - 601");
+  assert.equal((await t.register([CHATGPT], "c", "203.0.113.50")).status, 201);
+  // A refused registration creates nothing.
+  assert.equal((t.db.prepare("SELECT COUNT(*) AS n FROM clients").get() as any).n, 22);
+});
+
+test("oversized bodies are refused on the declared length and on the bytes read", async () => {
+  const t = setup();
+  const { client_id } = await (await t.register()).json() as any;
+  const big = "x".repeat(20000);
+  // Declared too large: refused though the body itself is tiny.
+  for (const [path, type] of [["/register", "application/json"], ["/authorize", "application/x-www-form-urlencoded"], ["/token", "application/x-www-form-urlencoded"]]) {
+    const declared = await t.send(path, { method: "POST", headers: { "Content-Type": type, "Content-Length": "999999" }, body: "{}" });
+    assert.equal(declared.status, 413, path);
+    // No usable Content-Length (a stream): the cap still holds on what arrives.
+    const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(big)); c.close(); } });
+    const streamed = await t.send(path, { method: "POST", headers: { "Content-Type": type }, body: stream, duplex: "half" } as RequestInit);
+    assert.equal(streamed.status, 413, path);
+    const lying = await t.send(path, { method: "POST", headers: { "Content-Type": type, "Content-Length": "abc" }, body: "{}" });
+    assert.equal(lying.status, 413, path);
+  }
+  assert.equal((t.db.prepare("SELECT COUNT(*) AS n FROM clients").get() as any).n, 1);
+  // Multi-byte text is measured in bytes, not characters.
+  const wide = await t.register([CHATGPT], "\u00e9".repeat(5000));
+  assert.equal(wide.status, 413);
+  assert.equal((await t.signIn(client_id, t.env.READ_TOKEN!)).status, 302);
 });
