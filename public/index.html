@@ -571,7 +571,7 @@ footer a:hover{text-decoration:underline}
       </details>
       <details class="faq-item">
         <summary>Can it change one tag and leave the rest?</summary>
-        <div class="faq-answer">Yes. Ask for example &ldquo;add the Errand tag to Buy stamps and take Waiting off it&rdquo;. <code>things_edit_item</code> takes <code>add_tags</code> and <code>remove_tags</code> (comma-separated tag UUIDs), and the item&rsquo;s other tags stay as they are, including one you added on another device a moment ago. <code>tags</code> still replaces the whole list.</div>
+        <div class="faq-answer">Yes. Ask for example &ldquo;add the Errand tag to Buy stamps and take Waiting off it&rdquo;. <code>things_edit_item</code> takes <code>add_tags</code> and <code>remove_tags</code> (comma-separated tag UUIDs), and the item&rsquo;s other tags stay as they are, including one you added on another device a moment ago. <code>tags</code> still replaces the whole list. A tag that does not exist yet is made with <code>things_create_tag</code> first; asking for a name that already exists gives back the existing tag instead of a duplicate.</div>
       </details>
       <details class="faq-item">
         <summary>What should I do before connecting?</summary>

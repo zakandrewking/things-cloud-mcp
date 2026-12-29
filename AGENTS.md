@@ -50,13 +50,14 @@ Writes:
 - 429 AbusePrevention on a GET backs off and retries up to 3 times; commits never retry on 429.
 - After a confirmed commit, apply the exact events locally.
 - Recurring creation is one commit with the template and its visible instance; templates stay hidden from read tools.
+- Creating a tag whose name exists already (ignoring case) writes nothing and returns the existing tag; the check runs on the graph after each pre-write sync, like the tag edits.
 - Permanent area, tag and checklist deletion needs `confirm=true`; stopping recurrence needs `confirm_destructive=true`.
 
 Never log credentials, bearer tokens, keys or Things response bodies.
 
 ## Personal Worker sign-in
 
-`src/worker.ts` (the deployed entry) accepts the static READ_TOKEN / WRITE_TOKEN bearer and access tokens from `src/oauth.ts`, a single-user OAuth server whose state is the `OAuth` Durable Object's SQLite, never the account cache. Keep these: redirect URIs are https, exactly as registered, and only the callback paths in `REDIRECT_PATHS`; sign-in failures lock per address, never globally; a client younger than ten minutes is never evicted; request bodies are capped before and while they are read; PKCE S256 is required; codes, access and refresh tokens are stored as SHA-256 hashes; every grant carries a digest of the Worker token that made it and dies when that token changes; a reused refresh token ends its family; the pasted token is never stored, echoed or logged.
+`src/worker.ts` (the deployed entry) accepts the static READ_TOKEN / WRITE_TOKEN bearer and access tokens from `src/oauth.ts`, a single-user OAuth server whose state is the `OAuth` Durable Object's SQLite, never the account cache. The write scope gets only the three tools and fields in `writes` in `src/personal.ts` (`things_create_task`, `things_edit_item`, `things_create_tag`); the read scope gets none of them. Keep these: redirect URIs are https, exactly as registered, and only the callback paths in `REDIRECT_PATHS`; sign-in failures lock per address, never globally; a client younger than ten minutes is never evicted; request bodies are capped before and while they are read; PKCE S256 is required; codes, access and refresh tokens are stored as SHA-256 hashes; every grant carries a digest of the Worker token that made it and dies when that token changes; a reused refresh token ends its family; the pasted token is never stored, echoed or logged.
 
 ## Tools
 

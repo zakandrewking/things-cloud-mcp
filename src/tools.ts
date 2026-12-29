@@ -961,17 +961,33 @@ async function createArea(ctx: Ctx, _g: Graph, a: Args) {
   return { status: "created", uuid, name };
 }
 
+class TagExists extends ToolError {}
+
+// A tag name is taken if any tag has it, ignoring case and outer spaces. The
+// check runs on the graph Session.write hands the builder after each sync, so a
+// repeated call, or another device creating the same tag in between, ends as
+// "exists" with that tag's UUID and nothing sent, never as a second tag.
 async function createTag(ctx: Ctx, g: Graph, a: Args) {
   const name = requireNonEmpty(a, "name");
-  const uuid = newUUID();
-  const sh = getString(a, "shorthand") || null;
-  let pn: string[] = [];
+  if (name.length > 100 || /[\x00-\x1f\x7f]/.test(name)) throw new ToolError("name must be one line of at most 100 characters");
+  const sh = getString(a, "shorthand").trim() || null;
+  if (sh && (sh.length > 20 || /[\x00-\x1f\x7f]/.test(sh))) throw new ToolError("shorthand must be one line of at most 20 characters");
   const parent = getString(a, "parent_uuid");
-  if (parent) {
-    g.validateTagParent("", parent);
-    pn = [parent];
+  const uuid = newUUID();
+  let existing: { uuid: string; title: string } | undefined;
+  const build = (g: Graph): Envelope[] => {
+    existing = [...g.s.tags.values()].find((t) => t.title.trim().toLowerCase() === name.toLowerCase());
+    if (existing) throw new TagExists(`tag already exists: ${existing.uuid}`);
+    if (parent) g.validateTagParent("", parent);
+    return [{ uuid, t: 0, e: "Tag4", p: { tt: name, ix: -1237, sh, pn: parent ? [parent] : [], xx: defaultExtension() } }];
+  };
+  try {
+    build(g); // reject bad arguments before any request to Things
+    await writeOr(ctx, "create tag", (state) => build(new Graph(state)));
+  } catch (e) {
+    if (e instanceof TagExists && existing) return { status: "exists", uuid: existing.uuid, name: existing.title };
+    throw e;
   }
-  await writeOr(ctx, "create tag", [{ uuid, t: 0, e: "Tag4", p: { tt: name, ix: -1237, sh, pn, xx: defaultExtension() } }]);
   return { status: "created", uuid, name };
 }
 

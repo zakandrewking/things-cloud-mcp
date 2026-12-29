@@ -277,11 +277,11 @@
       "idempotentHint": false,
       "openWorldHint": false
     },
-    "description": "Create a new tag in Things 3. Tags can be applied to tasks and projects for cross-cutting categorization. Tags support nesting via parent_uuid. Returns {status: \"created\", uuid, name}.",
+    "description": "Create a new tag in Things 3, so it can then be put on tasks and projects. Tags are attached by UUID only (tags on things_create_task, add_tags on things_edit_item); naming a tag there never creates it, so create it here first. If a tag with this name already exists (ignoring case), nothing is created and the result is {status: \"exists\", uuid, name} with the existing tag's UUID. Otherwise returns {status: \"created\", uuid, name}. Tags support nesting via parent_uuid.",
     "inputSchema": {
       "properties": {
         "name": {
-          "description": "Tag name",
+          "description": "Tag name: one line, at most 100 characters",
           "type": "string"
         },
         "parent_uuid": {
@@ -289,7 +289,7 @@
           "type": "string"
         },
         "shorthand": {
-          "description": "Short abbreviation for the tag",
+          "description": "Optional keyboard shortcut for the tag in the Things apps, usually one letter; at most 20 characters",
           "type": "string"
         }
       },

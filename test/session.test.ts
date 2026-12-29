@@ -392,3 +392,76 @@ test("a tag deleted on another device is rejected after the sync, and nothing is
     assert.equal(fake.commits.length, 0);
   } finally { await fake.stop(); }
 });
+
+test("a tag is created once: an existing name, on this device or another, answers with that tag", async () => {
+  const { fake, session } = await setup();
+  try {
+    fake.maps.push({ T1: { t: 0, e: "Tag4", p: { tt: "Waiting", ix: 0, pn: [] } } });
+    const create = (args: object) => session.callTool("a@b.c", "pw", "things_create_tag", args);
+    const tags = async () => (await session.callTool("a@b.c", "pw", "things_find_tags", {})).data;
+    assert.equal((await tags()).length, 1);
+
+    const made = await create({ name: "  Errand ", shorthand: "e", parent_uuid: "T1" });
+    assert.equal(made.error, undefined, made.error);
+    assert.equal(made.data.status, "created");
+    assert.equal(made.data.name, "Errand");
+    assert.equal(fake.commits.length, 1);
+    const [[uuid, sent]] = Object.entries<any>(fake.commits[0]);
+    assert.equal(uuid, made.data.uuid);
+    assert.deepEqual([sent.e, sent.t, sent.p.tt, sent.p.sh, sent.p.pn], ["Tag4", 0, "Errand", "e", ["T1"]]);
+    assert.deepEqual((await tags()).find((t: any) => t.uuid === uuid), { uuid, title: "Errand", shorthand: "e", parentIds: ["T1"] });
+
+    // The same name again, in any case: the existing tag, and nothing is sent.
+    for (const name of ["Errand", "errand", " ERRAND ", "waiting"]) {
+      const again = await create({ name });
+      assert.equal(again.error, undefined);
+      assert.deepEqual(again.data, name === "waiting" ? { status: "exists", uuid: "T1", name: "Waiting" } : { status: "exists", uuid, name: "Errand" });
+    }
+    assert.equal(fake.commits.length, 1);
+
+    // Another device created it after our last sync: found by the pre-write sync.
+    fake.maps.push({ T2: { t: 0, e: "Tag4", p: { tt: "Home", ix: 0, pn: [] } } });
+    assert.deepEqual((await create({ name: "home" })).data, { status: "exists", uuid: "T2", name: "Home" });
+    assert.equal(fake.commits.length, 1);
+
+    // Another device created it between our sync and our commit: 409, resync, no second tag.
+    fake.conflictNextCommit = true;
+    fake.conflictMap = { T3: { t: 0, e: "Tag4", p: { tt: "Office", ix: 0, pn: [] } } };
+    assert.deepEqual((await create({ name: "office" })).data, { status: "exists", uuid: "T3", name: "Office" });
+    assert.equal(fake.commits.length, 1);
+
+    // An unrelated change on the 409: resent once, created once.
+    fake.conflictNextCommit = true;
+    const later = await create({ name: "Phone" });
+    assert.equal(later.data.status, "created");
+    assert.equal(fake.commits.length, 2);
+    assert.equal((await tags()).filter((t: any) => t.title.toLowerCase() === "phone").length, 1);
+  } finally { await fake.stop(); }
+});
+
+test("tag creation rejects bad arguments and a vanished parent before anything is sent", async () => {
+  const { fake, session } = await setup();
+  try {
+    fake.maps.push({ T1: { t: 0, e: "Tag4", p: { tt: "Waiting", ix: 0, pn: [] } } });
+    const create = (args: object) => session.callTool("a@b.c", "pw", "things_create_tag", args);
+    assert.equal((await session.callTool("a@b.c", "pw", "things_find_tags", {})).data.length, 1);
+    for (const [args, message] of [
+      [{}, "name is required and must not be empty"],
+      [{ name: "   " }, "name is required and must not be empty"],
+      [{ name: 7 }, "name is required and must not be empty"],
+      [{ name: "x".repeat(101) }, "name must be one line of at most 100 characters"],
+      [{ name: "two\nlines" }, "name must be one line of at most 100 characters"],
+      [{ name: "ok", shorthand: "x".repeat(21) }, "shorthand must be one line of at most 20 characters"],
+      [{ name: "ok", parent_uuid: "NOPE" }, "tag not found: NOPE"],
+    ] as const) assert.equal((await create(args)).error, message, JSON.stringify(args));
+    // The parent is deleted on another device after our last sync.
+    fake.maps.push({ T1: { t: 2, e: "Tag4", p: {} } });
+    assert.equal((await create({ name: "child", parent_uuid: "T1" })).error, "tag not found: T1");
+    assert.equal(fake.commits.length, 0);
+    // Tasks still take tag UUIDs only: a name is not turned into a tag.
+    assert.ok((await session.callTool("a@b.c", "pw", "things_create_task", { title: "t", tags: "Errand" })).error);
+    assert.ok((await session.callTool("a@b.c", "pw", "things_edit_item", { uuid: TASK, add_tags: "Errand" })).error);
+    assert.equal(fake.commits.length, 0);
+    assert.equal((await session.callTool("a@b.c", "pw", "things_find_tags", {})).data.length, 0);
+  } finally { await fake.stop(); }
+});

@@ -800,11 +800,11 @@ footer a:hover{text-decoration:underline}
 
   <div class="tool-entry">
     <div class="tool-entry-name">things_create_tag</div>
-    <div class="tool-entry-desc">Create a tag</div>
+    <div class="tool-entry-desc">Create a tag. If a tag with that name already exists (ignoring case), nothing is created and the result has status <code>exists</code> with the existing tag&rsquo;s UUID. Tasks take tag UUIDs only, so create a missing tag here first.</div>
     <table class="params-table">
       <tr><th>Parameter</th><th>Type</th><th>Description</th></tr>
-      <tr><td><span class="param-name">name</span><span class="param-required">required</span></td><td class="param-type">string</td><td>Tag name</td></tr>
-      <tr><td><span class="param-name">shorthand</span></td><td class="param-type">string</td><td>Short name for the tag</td></tr>
+      <tr><td><span class="param-name">name</span><span class="param-required">required</span></td><td class="param-type">string</td><td>Tag name: one line, at most 100 characters</td></tr>
+      <tr><td><span class="param-name">shorthand</span></td><td class="param-type">string</td><td>Keyboard shortcut for the tag, at most 20 characters</td></tr>
       <tr><td><span class="param-name">parent_uuid</span></td><td class="param-type">string</td><td>Parent tag UUID for nesting</td></tr>
     </table>
   </div>

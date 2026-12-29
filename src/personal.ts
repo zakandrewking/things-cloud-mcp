@@ -19,20 +19,32 @@ export interface OAuth { fetch(req: Request): Promise<Response>; verify(token: s
 type Run = (name: string, args: Record<string, unknown>) => Promise<{ data?: unknown; error?: string }>;
 const reads = new Set(["things_find_areas","things_find_headings","things_find_projects","things_find_tags",
   "things_find_tasks","things_overview","things_show_project","things_show_task"]);
-const edits = new Set(["title","schedule","deadline","status","uuid","add_tags","remove_tags"]);
-const creates = new Set(["title","schedule","deadline","note","project_uuid","heading_uuid","area_uuid","tags","checklist"]);
 const statuses = ["pending","completed"];
+// What the write scope adds: these tools only, each cut down to these fields.
+const writes: Record<string, { fields: string[]; description: string }> = {
+  things_create_task: {
+    fields: ["title","schedule","deadline","note","project_uuid","heading_uuid","area_uuid","tags","checklist"],
+    description: "Create one non-repeating task. tags takes UUIDs of existing tags only; to use a tag that does not exist yet, create it with things_create_tag first.",
+  },
+  things_edit_item: {
+    fields: ["title","schedule","deadline","status","uuid","add_tags","remove_tags"],
+    description: "Update a non-repeating task: its title, schedule, deadline or status, or add and remove tags by UUID (add_tags, remove_tags; its other tags stay). Tags must already exist; create a missing one with things_create_tag. Check the UUID first.",
+  },
+  things_create_tag: {
+    fields: ["name","shorthand","parent_uuid"],
+    description: "Create a new tag in Things, so it can then be put on tasks with things_create_task (tags) or things_edit_item (add_tags), which take tag UUIDs only and never create tags themselves. name is the tag's title: one line, at most 100 characters. If a tag with that name already exists (ignoring case), nothing is created and the result is {status: \"exists\", uuid, name} with the existing tag's UUID; otherwise {status: \"created\", uuid, name}. Either way, use the returned uuid. Optional: shorthand (the tag's keyboard shortcut in the Things apps) and parent_uuid (UUID of an existing tag to nest it under). Tags cannot be renamed or deleted here.",
+  },
+};
 
 function catalog(write: boolean) {
-  return TOOLS.filter(t => reads.has(t.name) || (write && ["things_create_task","things_edit_item"].includes(t.name)))
+  return TOOLS.filter(t => reads.has(t.name) || (write && Object.hasOwn(writes,t.name)))
     .map(t => {
       if (reads.has(t.name)) return t;
-      const edit = t.name === "things_edit_item";
+      const { fields, description } = writes[t.name];
       const properties = Object.fromEntries(Object.entries(t.inputSchema.properties)
-        .filter(([key]) => (edit ? edits : creates).has(key))
+        .filter(([key]) => fields.includes(key))
         .map(([key,value]) => [key, key === "status" ? {type:"string", enum:statuses} : value]));
-      return {...t, description: edit ? "Update a non-repeating task: its title, schedule, deadline or status, or add and remove tags by UUID (add_tags, remove_tags; its other tags stay). Check the UUID first." : "Create one non-repeating task.",
-        inputSchema: {...t.inputSchema, properties, additionalProperties:false}};
+      return {...t, description, inputSchema: {...t.inputSchema, properties, additionalProperties:false}};
     });
 }
 
@@ -79,7 +91,7 @@ function logReadFailure(reason = "") {
 }
 
 // Raised before anything is sent to Things, and naming only what the caller passed in, so safe to show.
-const TAG_REJECTED = /^(tag not found: [\w-]{1,64}|tag is in both add_tags and remove_tags: [\w-]{1,64}|add_tags or remove_tags needs at least one tag UUID)$/;
+const TAG_REJECTED = /^(tag not found: [\w-]{1,64}|tag is in both add_tags and remove_tags: [\w-]{1,64}|add_tags or remove_tags needs at least one tag UUID|name is required and must not be empty|name must be one line of at most 100 characters|shorthand must be one line of at most 20 characters)$/;
 
 export async function handle(req: Request, env: Tokens, run: Run, oauth?: OAuth): Promise<Response> {
   const url = new URL(req.url);

@@ -116,8 +116,9 @@ test("sign in with PKCE, then use the access token: write token grants read and 
   assert.equal(tokens.expires_in, 3600);
   assert.equal(tokens.scope, "read write");
   const listed = await (await t.mcp(tokens.access_token, { method: "tools/list" })).json() as any;
-  assert.equal(listed.result.tools.length, 10);
-  for (const tool of listed.result.tools) assert.equal(tool.annotations.readOnlyHint, !["things_create_task", "things_edit_item"].includes(tool.name), tool.name);
+  assert.equal(listed.result.tools.length, 11);
+  for (const tool of listed.result.tools) assert.equal(tool.annotations.readOnlyHint, !["things_create_task", "things_edit_item", "things_create_tag"].includes(tool.name), tool.name);
+  assert.equal((await (await t.mcp(tokens.access_token, call("things_create_tag", { name: "errand" }))).json() as any).result.structuredContent.data, "ok");
   assert.equal((await (await t.mcp(tokens.access_token, call("things_create_task", { title: "x" }))).json() as any).result.structuredContent.data, "ok");
   // Only hashes are kept.
   const stored = JSON.stringify([...t.db.prepare("SELECT * FROM tokens").all(), ...t.db.prepare("SELECT * FROM codes").all()]);
@@ -132,6 +133,8 @@ test("a read sign-in cannot call write tools", async () => {
   assert.equal(listed.result.tools.length, 8);
   assert.ok((await (await t.mcp(tokens.access_token, call("things_create_task", { title: "x" }))).json() as any).error);
   assert.ok((await (await t.mcp(tokens.access_token, call("things_edit_item", { uuid: "x", status: "completed" }))).json() as any).error);
+  assert.ok(!listed.result.tools.some((tool: any) => tool.name === "things_create_tag"));
+  assert.ok((await (await t.mcp(tokens.access_token, call("things_create_tag", { name: "errand" }))).json() as any).error);
   assert.equal(t.calls(), 0);
   assert.equal((await (await t.mcp(tokens.access_token, call("things_overview"))).json() as any).result.structuredContent.data, "ok");
   assert.equal(t.calls(), 1);
@@ -139,7 +142,7 @@ test("a read sign-in cannot call write tools", async () => {
 
 test("the static bearer tokens still work, with or without OAuth", async () => {
   const t = setup();
-  for (const [token, count] of [[t.env.READ_TOKEN!, 8], [t.env.WRITE_TOKEN!, 10]] as const) {
+  for (const [token, count] of [[t.env.READ_TOKEN!, 8], [t.env.WRITE_TOKEN!, 11]] as const) {
     const listed = await (await t.mcp(token, { method: "tools/list" })).json() as any;
     assert.equal(listed.result.tools.length, count);
   }

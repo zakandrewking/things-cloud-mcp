@@ -17,21 +17,35 @@ test("only authorized clients can discover personal tools", async () => {
   assert.equal((await rpc(env.WRITE_TOKEN, {}, "/authorize")).status, 404);
   for (const token of Object.values(env)) {
     const {result} = await (await rpc(token, {method:"tools/list"})).json();
-    assert.equal(result.tools.length, token === env.READ_TOKEN ? 8 : 10);
+    assert.equal(result.tools.length, token === env.READ_TOKEN ? 8 : 11);
+    const names = result.tools.map((t: any) => t.name);
+    assert.equal(names.includes("things_create_tag"), token === env.WRITE_TOKEN);
+    assert.ok(!names.includes("things_edit_tag") && !names.includes("things_delete_tag"));
+    const tag = result.tools.find((t: any) => t.name === "things_create_tag");
+    if (tag) {
+      assert.deepEqual(Object.keys(tag.inputSchema.properties).sort(), ["name", "parent_uuid", "shorthand"]);
+      assert.equal(tag.inputSchema.additionalProperties, false);
+      assert.equal(tag.annotations.readOnlyHint, false);
+      for (const phrase of ["already exists", "\"exists\"", "UUIDs only", "never create tags themselves"]) assert.ok(tag.description.includes(phrase), phrase);
+    }
   }
 });
 test("direct calls enforce permissions and field restrictions before sync", async () => {
   for (const msg of [call("things_delete_tag"), call("things_debug_raw"), call("things_diagnose"),
       call("things_edit_item",{uuid:"x",status:"trashed"}), call("things_edit_item",{uuid:"x",recurrence:"none"}), call("things_edit_item",{uuid:"x",tags:"t1"}),
-      call("things_create_task",{title:"one", recurrence:"daily"}), call("constructor")]) {
+      call("things_create_task",{title:"one", recurrence:"daily"}), call("constructor"),
+      call("things_edit_tag",{uuid:"t1",name:"x"}), call("things_create_tag",{name:"x",uuid:"t1"}), call("things_create_tag",{name:"x",confirm:"true"}),
+      call("things_create_tag",{name:7}), call("things_create_tag",{name:"x".repeat(10001)}), call("things_create_tag",{name:"x",parent_uuid:["t1"]})]) {
     assert.ok((await (await rpc(env.WRITE_TOKEN,msg)).json()).error);
   }
   assert.ok((await (await rpc(env.READ_TOKEN,call("things_create_task",{title:"x"}))).json()).error);
+  assert.ok((await (await rpc(env.READ_TOKEN,call("things_create_tag",{name:"x"}))).json()).error);
   assert.equal(calls,0);
-  for (const msg of [call("things_create_task",{title:"one"}),call("things_edit_item",{uuid:"x",add_tags:"t1",remove_tags:"t2"})]) {
+  for (const msg of [call("things_create_task",{title:"one"}),call("things_edit_item",{uuid:"x",add_tags:"t1",remove_tags:"t2"}),
+      call("things_create_tag",{name:"errand"}),call("things_create_tag",{name:"errand",shorthand:"e",parent_uuid:"t1"})]) {
     assert.equal((await (await rpc(env.WRITE_TOKEN,msg)).json()).result.structuredContent.data,"ok");
   }
-  assert.equal(calls,2);
+  assert.equal(calls,4);
 });
 
 test("read errors disclose only a safe category", async () => {
@@ -84,6 +98,8 @@ test("initialize gives both token scopes planning guidance and safety rules", as
 test("a rejected tag is named, other write errors stay hidden", async () => {
   for (const [error, expected] of [
     ["tag not found: NOPE", "tag not found: NOPE. Nothing was changed."],
+    ["name must be one line of at most 100 characters", "name must be one line of at most 100 characters. Nothing was changed."],
+    ["create tag: commit rejected: PRIVATE", "Operation failed. Check Things before retrying."],
     ["task not found: PRIVATE", "Operation failed. Check Things before retrying."],
     ["tag not found: x PRIVATE text", "Operation failed. Check Things before retrying."],
   ]) {
