@@ -570,6 +570,10 @@ footer a:hover{text-decoration:underline}
         <div class="faq-answer">No. The integration is based on reverse engineering, and Things can change its backend without notice. I use and maintain the service myself, but this hobby project has no SLA and may occasionally stop working.</div>
       </details>
       <details class="faq-item">
+        <summary>Can it change one tag and leave the rest?</summary>
+        <div class="faq-answer">Yes. Ask for example &ldquo;add the Errand tag to Buy stamps and take Waiting off it&rdquo;. <code>things_edit_item</code> takes <code>add_tags</code> and <code>remove_tags</code> (comma-separated tag UUIDs), and the item&rsquo;s other tags stay as they are, including one you added on another device a moment ago. <code>tags</code> still replaces the whole list.</div>
+      </details>
+      <details class="faq-item">
         <summary>What should I do before connecting?</summary>
         <div class="faq-answer">Keep a recent backup of your Things data and review write or destructive actions before approving them. The tools can create, modify, complete, and delete Things data.</div>
       </details>
