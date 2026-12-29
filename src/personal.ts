@@ -94,7 +94,7 @@ export async function handle(req: Request, env: Tokens, run: Run): Promise<Respo
     case "initialize": {
       const v = msg.params?.protocolVersion ?? "";
       return ok({protocolVersion:["2024-11-05","2025-03-26","2025-06-18","2025-11-25"].includes(v) ? v : "2025-06-18",
-        capabilities:{tools:{}},serverInfo:{name:"personal-things",version:"1.0.10"},
+        capabilities:{tools:{}},serverInfo:{name:"things-cloud-mcp",version:"1.1.0"},
         instructions: INSTRUCTIONS});
     }
     case "ping": return ok({});

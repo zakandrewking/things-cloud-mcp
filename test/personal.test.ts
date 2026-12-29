@@ -72,6 +72,7 @@ test("a failed read logs its sync reason, and only the category of a login failu
 test("initialize gives both token scopes planning guidance and safety rules", async () => {
   for (const token of Object.values(env)) {
     const { result } = await (await rpc(token, { method: "initialize" })).json();
+    assert.equal(result.serverInfo.name, "things-cloud-mcp");
     for (const phrase of [
       "Zak's personal task management system", "things_overview", "things_find_tasks",
       "duplicates", "scheduled date", "hard deadline", "Linear for engineering work",
